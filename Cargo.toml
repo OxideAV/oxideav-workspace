@@ -30,7 +30,7 @@ oxideav-pipeline = { path = "crates/oxideav-pipeline", version = "0.1" }
 oxideav-basic = { path = "crates/oxideav-basic", version = "0.0" }
 oxideav-ogg = { path = "crates/oxideav-ogg", version = "0.1" }
 oxideav-vorbis = { path = "crates/oxideav-vorbis", version = "0.0" }
-oxideav-opus = { path = "crates/oxideav-opus", version = "0.0" }
+oxideav-opus = { path = "crates/oxideav-opus", version = "0.1" }
 oxideav-ffv1 = { path = "crates/oxideav-ffv1", version = "0.0" }
 oxideav-huffyuv = { path = "crates/oxideav-huffyuv", version = "0.0" }
 oxideav-utvideo = { path = "crates/oxideav-utvideo", version = "0.0" }
@@ -52,7 +52,7 @@ oxideav-mpeg12video = { path = "crates/oxideav-mpeg12video", version = "0.0" }
 oxideav-vp9 = { path = "crates/oxideav-vp9", version = "0.0" }
 oxideav-h265 = { path = "crates/oxideav-h265", version = "0.0" }
 oxideav-h266 = { path = "crates/oxideav-h266", version = "0.0" }
-oxideav-h264 = { path = "crates/oxideav-h264", version = "0.1" }
+oxideav-h264 = { path = "crates/oxideav-h264", version = "0.2" }
 oxideav-av1 = { path = "crates/oxideav-av1", version = "0.1" }
 oxideav-h263 = { path = "crates/oxideav-h263", version = "0.0" }
 oxideav-h261 = { path = "crates/oxideav-h261", version = "0.0" }
