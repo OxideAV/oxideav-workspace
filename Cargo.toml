@@ -104,7 +104,7 @@ oxideav-jpegxl = { path = "crates/oxideav-jpegxl", version = "0.0" }
 oxideav-jpeg2000 = { path = "crates/oxideav-jpeg2000", version = "0.0" }
 oxideav-avif = { path = "crates/oxideav-avif", version = "0.0" }
 oxideav-heif = { path = "crates/oxideav-heif", version = "0.0" }
-oxideav-source = { path = "crates/oxideav-source", version = "0.1" }
+oxideav-source = { path = "crates/oxideav-source", version = ">=0.1.6, <0.3" }
 oxideav-http = { path = "crates/oxideav-http", version = "0.0" }
 oxideav-sysaudio = { path = "crates/oxideav-sysaudio", version = ">=0.1.1, <0.3" }
 oxideav-bmp = { path = "crates/oxideav-bmp", version = "0.1" }

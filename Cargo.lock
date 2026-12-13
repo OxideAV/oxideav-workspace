@@ -3590,7 +3590,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-source"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
