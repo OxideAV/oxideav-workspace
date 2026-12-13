@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-avif"
-version = "0.0.19"
+version = "0.0.20"
 dependencies = [
  "oxideav-av1",
  "oxideav-core",
@@ -2719,7 +2719,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-core"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "bytemuck",
  "criterion 0.5.1",
