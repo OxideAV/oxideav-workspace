@@ -3292,7 +3292,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-mp3"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3859,7 +3859,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-vp9"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3902,7 +3902,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-webp"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
