@@ -2680,7 +2680,6 @@ dependencies = [
  "oxideav-avif",
  "oxideav-bmp",
  "oxideav-core",
- "oxideav-fbx",
  "oxideav-generator",
  "oxideav-gif",
  "oxideav-gltf",
