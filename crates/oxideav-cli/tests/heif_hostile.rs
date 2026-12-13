@@ -99,8 +99,9 @@ struct Verdict {
     stderr: String,
 }
 
-fn drive(files: &[PathBuf]) -> Vec<Verdict> {
-    let outdir = scratch(TAG).join("out");
+fn drive(suite: &str, files: &[PathBuf]) -> Vec<Verdict> {
+    // Both tests can run at once and number their workers from zero.
+    let outdir = scratch(TAG).join(suite);
     std::fs::create_dir_all(&outdir).expect("out dir");
     let next = AtomicUsize::new(0);
     let verdicts = Mutex::new(Vec::with_capacity(files.len() * 2));
@@ -213,7 +214,7 @@ fn fuzz_corpus_never_panics_hangs_or_exits_untyped() {
     // Only a handful of seeds are tracked; the full corpus lives on the
     // fuzzing hosts. Whatever is checked out gets driven.
     assert!(!files.is_empty(), "fuzz corpus directory is empty");
-    let verdicts = drive(&files);
+    let verdicts = drive("corpus", &files);
     report("fuzz corpus", &verdicts);
 }
 
@@ -221,6 +222,6 @@ fn fuzz_corpus_never_panics_hangs_or_exits_untyped() {
 fn truncated_and_bit_flipped_interop_files_fail_typed() {
     let files = mutants();
     assert!(files.len() >= 39 * 17, "mutant count {}", files.len());
-    let verdicts = drive(&files);
+    let verdicts = drive("interop", &files);
     report("interop mutants", &verdicts);
 }
