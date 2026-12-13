@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-celt"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3045,7 +3045,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-io"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3472,7 +3472,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-pixfmt"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "criterion 0.8.2",
  "oxideav-core",
