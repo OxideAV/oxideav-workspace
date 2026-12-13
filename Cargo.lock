@@ -2532,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-amv"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2730,7 +2730,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-dds"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2761,7 +2761,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-embroidery"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "oxideav-core",
 ]
@@ -2810,7 +2810,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-flv"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "oxideav-core",
 ]
@@ -2932,7 +2932,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-hdr"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3092,7 +3092,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-magicyuv"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3327,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-mpegts"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "oxideav-core",
  "thiserror 2.0.18",
@@ -3367,7 +3367,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-obj"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "oxideav-core",
  "oxideav-mesh3d",
@@ -3393,7 +3393,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-opus"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "oxideav-core",
 ]
@@ -3506,7 +3506,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-raster"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3529,7 +3529,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-render-vulkan"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "bytemuck",
  "oxideav-mesh3d",
@@ -3547,7 +3547,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-rtmp"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "oxideav-core",
 ]
@@ -3605,7 +3605,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-step"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "oxideav-core",
  "oxideav-ifc",
@@ -3728,7 +3728,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-tga"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3806,7 +3806,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-vdpau"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "dlsym",
  "linkme",
@@ -3827,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-videotoolbox"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "dlsym",
  "oxideav-bitstream",
@@ -3867,7 +3867,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-vrml"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "compcol 0.6.9",
  "oxideav-core",
@@ -3919,7 +3919,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-x3d"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "compcol 0.6.9",
  "oxideav-core",
