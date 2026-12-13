@@ -21,7 +21,7 @@ failures = []
 
 def process(*args, expected=0):
     p = subprocess.run(args, cwd=work, capture_output=True, timeout=60)
-    if (p.returncode <= 0 if expected is None else p.returncode != expected):
+    if p.returncode != expected:
         raise RuntimeError(f"{args} exited {p.returncode}. {p.stderr.decode(errors='replace')[:500]}")
     return p.stdout
 
@@ -66,19 +66,35 @@ def media_tests():
         run_job(path.name, {"from": "original.wav"}, "audio", threads, expected=5)
         check(f"preexisting output intact with {threads} thread(s)", path.exists() and path.read_bytes() == b"original", True)
         original = (work / "original.wav").read_bytes()
-        run_job("original.wav", {"from": "original.wav"}, "audio", threads, expected=None)
+        run_job("original.wav", {"from": "original.wav"}, "audio", threads, expected=3)
         check(f"same-file input preserved with {threads} thread(s)",
               (work / "original.wav").read_bytes() == original, True)
     for command, src_name in [("remux", "original.wav"), ("transcode", "original.wav"),
                               ("convert", "input.png")]:
         before = (work / src_name).read_bytes()
-        oxide(command, src_name, src_name, expected=None)
+        oxide(command, src_name, src_name, expected=3)
         check(f"{command} same-file input preserved", (work / src_name).read_bytes() == before, True)
     for dest, options in (("a.avi", []), ("b.avi", ["-o", "quality=85"])):
         oxide("transcode", "input.mp4", dest, "--codec-video", "mjpeg", *options)
         video = measure(dest)[0]
         check(f"{dest} decoded frames", int(video["nb_read_frames"]), 20)
         check(f"{dest} duration in seconds", float(video["duration"]), 2.0)
+    make("-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10", "-frames:v", "8",
+         "-c:v", "mpeg2video", "-bf", "2", "-threads", "1", "short.mkv")
+    oxide("transcode", "short.mkv", "short.avi", "--codec-video", "mjpeg", "-o", "quality=85")
+    check("drain delayed MPEG-2 frames", int(measure("short.avi")[0]["nb_read_frames"]), 8)
+    for label, rate, timing, frames, seconds in (
+            ("fractional", "30000/1001", [], 10, 1001 / 3000),
+            ("variable", "10", ["-vf", "setpts=PTS+gte(N\\,3)", "-fps_mode", "vfr"], 8, 0.9)):
+        src = label + ".mp4"
+        dst = label + ".avifs"
+        make("-f", "lavfi", "-i", f"testsrc2=size=64x48:rate={rate}", *timing,
+             "-frames:v", str(frames), "-c:v", "libx264", "-bf", "0", "-threads", "1", src)
+        check(label + " input duration", float(measure(src)[0]["duration"]), seconds)
+        oxide("convert", src, "--opt", "codec=av1", dst)
+        timed = max(measure(dst), key=lambda s: int(s.get("nb_read_frames", 0)))
+        check(label + " sequence frames", int(timed["nb_read_frames"]), frames)
+        check(label + " sequence duration", float(timed["duration"]), seconds)
     oxide("transcode", "input.mp4", "output.mp4", "--codec-video", "h264")
     check("AVCC MP4 decoded frames", int(measure("output.mp4")[0]["nb_read_frames"]), 20)
     for q in (1, 100):

@@ -1195,16 +1195,17 @@ fn cmd_transcode(
                 return Ok(StreamPlan::Drop);
             }
             let requested = overrides.for_media(media);
+            let matches_track =
+                |codec| codec == track_codec || (track_codec == "hevc" && codec == "h265");
             if !matches!(requested, None | Some("heif" | "avif"))
-                && requested != Some(track_codec)
-                && !(track_codec == "hevc" && requested == Some("h265"))
+                && !requested.is_some_and(matches_track)
             {
                 return Err(Error::invalid(format!(
                     ".{ext} sequences require the {track_codec} encoder"
                 )));
             }
             if let Some(codec) = options.get("codec") {
-                if codec != track_codec {
+                if !matches_track(codec) {
                     return Err(Error::invalid(format!(
                         "codec={codec} conflicts with .{ext} sequence codec {track_codec}"
                     )));

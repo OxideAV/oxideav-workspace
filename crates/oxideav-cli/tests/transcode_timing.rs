@@ -152,6 +152,8 @@ fn short_clip_drains_at_eof_and_reaches_the_timed_av1_track() {
             threads,
             "convert",
             input,
+            "--opt",
+            "codec=av1",
             seq.to_str().unwrap(),
         ]);
         assert!(
