@@ -75,11 +75,9 @@ jobs:
       # its own OxideAV/oxideav-* repo. The workspace's `crates/*` glob
       # needs every member's Cargo.toml on disk for `cargo build` to
       # load the workspace, so clone the siblings before building.
-      - name: Clone sub-crate checkouts into crates/
+      - name: Check out the public sibling snapshot
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/update-crates.sh
+        run: ./scripts/update-crates.sh --locked
 
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
@@ -89,22 +87,22 @@ jobs:
       - name: Build release binaries (Linux)
         if: matrix.label == 'linux-x86_64'
         run: |
-          cargo build --release --target x86_64-unknown-linux-gnu -p oxideav-cli
-          cargo build --release --target x86_64-unknown-linux-gnu -p oxideplay
+          cargo build --locked --release --target x86_64-unknown-linux-gnu -p oxideav-cli
+          cargo build --locked --release --target x86_64-unknown-linux-gnu -p oxideplay
 
       - name: Build release binaries (macOS, both arches)
         if: matrix.label == 'macos-universal'
         run: |
-          cargo build --release --target x86_64-apple-darwin -p oxideav-cli
-          cargo build --release --target x86_64-apple-darwin -p oxideplay
-          cargo build --release --target aarch64-apple-darwin -p oxideav-cli
-          cargo build --release --target aarch64-apple-darwin -p oxideplay
+          cargo build --locked --release --target x86_64-apple-darwin -p oxideav-cli
+          cargo build --locked --release --target x86_64-apple-darwin -p oxideplay
+          cargo build --locked --release --target aarch64-apple-darwin -p oxideav-cli
+          cargo build --locked --release --target aarch64-apple-darwin -p oxideplay
 
       - name: Build release binaries (Windows)
         if: matrix.label == 'windows-x86_64'
         run: |
-          cargo build --release --target x86_64-pc-windows-msvc -p oxideav-cli
-          cargo build --release --target x86_64-pc-windows-msvc -p oxideplay
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p oxideav-cli
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p oxideplay
 
       - name: Stage release artifact (Linux)
         if: matrix.label == 'linux-x86_64'

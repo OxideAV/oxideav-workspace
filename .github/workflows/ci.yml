@@ -34,15 +34,13 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      # Clone every OxideAV/oxideav-* repo into crates/ so the workspace
+      # Fetch the commits in crates.lock into crates/ so the workspace
       # resolves entirely from local paths — no crates.io round-trips for
       # any oxideav-* dep (see scripts/update-crates.sh + [patch.crates-io]
       # in the root Cargo.toml).
-      - name: Clone sub-crate checkouts into crates/
+      - name: Check out the public sibling snapshot
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/update-crates.sh
+        run: ./scripts/update-crates.sh --locked
 
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
@@ -74,19 +72,22 @@ jobs:
       # Build the full workspace to catch integration breaks between
       # native members and the cloned sub-crates. Per-crate lint/unit tests
       # are covered by each crate's own CI — we only run native
-      # (oxideav / oxideav-cli / oxideplay / oxideav-tests) tests here so
+      # tests plus facade and registry coverage here so
       # a single crate's red build doesn't block the aggregator.
       - name: Build (workspace, compile-only)
-        run: cargo build --workspace --all-targets --verbose
+        run: cargo build --locked --workspace --all-targets --verbose
 
-      - name: Test (native members only)
-        run: cargo test -p oxideav -p oxideav-cli -p oxideplay -p oxideav-tests --verbose
+      - name: Test workspace integration and codec registration
+        run: cargo test --locked -p oxideav -p oxideav-meta -p oxideav-cli -p oxideplay -p oxideav-tests --verbose
 
   lint:
     name: rustfmt + clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+
+      - name: Test snapshot handling with local Git repositories
+        run: python3 scripts/test_snapshot.py
 
       # the dlsym crate is pure Rust and oxideplay no longer links SDL2, so
       # clippy does not need any system packages installed.
@@ -98,11 +99,9 @@ jobs:
 
       # The workspace globs `crates/*`, so the sub-crate clones must be in
       # place before clippy / fmt run against them.
-      - name: Clone sub-crate checkouts into crates/
+      - name: Check out the public sibling snapshot
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/update-crates.sh
+        run: ./scripts/update-crates.sh --locked
 
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
@@ -112,7 +111,7 @@ jobs:
       # Lint only the native members. Sibling crates enforce their own
       # rustfmt + clippy in their own CI; applying --all / --workspace
       # here would duplicate that work and flag accumulated style drift
-      # across 59 repos on every aggregator push.
+      # across the sibling repositories on every aggregator push.
       - name: cargo fmt (native members)
         run: cargo fmt -p oxideav -p oxideav-cli -p oxideplay -p oxideav-tests -- --check
 
@@ -121,8 +120,13 @@ jobs:
       # own lints.
       - name: cargo clippy (native members)
         run: |
-          cargo clippy -p oxideav -p oxideav-cli -p oxideplay -p oxideav-tests \
+          cargo clippy --locked -p oxideav -p oxideav-cli -p oxideplay -p oxideav-tests \
             --all-targets --no-deps -- -D warnings
+
+      - name: Check public API documentation links
+        env:
+          RUSTDOCFLAGS: "-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links"
+        run: cargo doc --locked --workspace --lib --no-deps
 
   # USDZ Apple-oracle job: install Apple's `usdzconvert` (from
   # KarpelesLab/usdpython) and run the black-box oracle tests in
@@ -146,11 +150,9 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Clone sub-crate checkouts into crates/
+      - name: Check out the public sibling snapshot
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/update-crates.sh
+        run: ./scripts/update-crates.sh --locked
 
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
@@ -253,7 +255,7 @@ jobs:
 
       - name: Run USDZ Apple oracle tests
         run: |
-          cargo test -p oxideav-tests --test mesh3d_usdz_apple_oracle -- --nocapture
+          cargo test --locked -p oxideav-tests --test mesh3d_usdz_apple_oracle -- --nocapture
 
   # 3D mesh oracle: install Blender + assimp on ubuntu-latest and run
   # the cross-format conversion tests in oxideav-tests against both
@@ -275,11 +277,9 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Clone sub-crate checkouts into crates/
+      - name: Check out the public sibling snapshot
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/update-crates.sh
+        run: ./scripts/update-crates.sh --locked
 
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
@@ -316,4 +316,4 @@ jobs:
 
       - name: Run mesh3d Blender + assimp oracle tests
         run: |
-          cargo test -p oxideav-tests --test mesh3d_blender_assimp_oracle -- --nocapture
+          cargo test --locked -p oxideav-tests --test mesh3d_blender_assimp_oracle -- --nocapture

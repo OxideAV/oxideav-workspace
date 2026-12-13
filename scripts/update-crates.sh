@@ -5,6 +5,8 @@
 #
 # Usage:
 #   ./scripts/update-crates.sh           # clone + update all
+#   ./scripts/update-crates.sh --locked  # fetch the public snapshot, verify existing checkouts
+#   ./scripts/update-crates.sh --record  # record clean sibling commits in crates.lock
 #   ./scripts/update-crates.sh -n        # dry-run — report only
 #   ./scripts/update-crates.sh -f        # force: hard-reset diverged clones
 #
@@ -29,14 +31,22 @@
 
 set -euo pipefail
 
+# Snapshot mode needs only Git and Python 3. It never queries GitHub
+# for branch tips or checks out optional reference repositories.
+for arg in "$@"; do
+    case "$arg" in
+        --record|--locked) exec python3 "$(dirname "$0")/snapshot.py" "$@" ;;
+    esac
+done
+
 dry_run=0
 force=0
 while [ $# -gt 0 ]; do
     case "$1" in
         -n|--dry-run) dry_run=1 ;;
         -f|--force)   force=1 ;;
-        -h|--help)    echo "usage: $0 [-n|--dry-run] [-f|--force]"; exit 0 ;;
-        *)            echo "usage: $0 [-n|--dry-run] [-f|--force]" >&2; exit 2 ;;
+        -h|--help)    echo "usage: $0 [-n|--dry-run] [-f|--force | --locked | --record]"; exit 0 ;;
+        *)            echo "usage: $0 [-n|--dry-run] [-f|--force | --locked | --record]" >&2; exit 2 ;;
     esac
     shift
 done

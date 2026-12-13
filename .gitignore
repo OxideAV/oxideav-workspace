@@ -7,7 +7,7 @@ Cargo.lock.bak
 # Claude Code session state (worktrees, plans, memory).
 .claude/
 
-# scripts/clone-crates.sh populates crates/ with per-crate checkouts
+# scripts/update-crates.sh populates crates/ with per-crate checkouts
 # of every OxideAV/oxideav{,-*} repo. Each of those is its own git repo
 # (with its own .git dir, CI, and release-plz cadence) — the workspace
 # repo must not track their contents or the trees would clash.
