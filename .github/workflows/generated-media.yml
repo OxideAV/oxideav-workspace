@@ -1,0 +1,40 @@
+name: Generated media
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check out the public sibling snapshot
+        run: ./scripts/update-crates.sh --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: generated-media
+      - name: Install independent media readers and encoders
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg
+          ffmpeg -version
+          ffprobe -version
+      - name: Build the CLI and exercise random access
+        run: |
+          cargo build --locked -p oxideav-cli
+          cargo test --locked -p oxideav-cli --test media_seek
+      - name: Compare generated files across codecs and containers
+        run: python3 scripts/check_media.py target/debug/oxideav
