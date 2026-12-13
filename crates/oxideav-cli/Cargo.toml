@@ -25,23 +25,19 @@ path = "src/main.rs"
 [features]
 default = ["rtmp", "convert"]
 # Wires `oxideav-rtmp::register` into the source registry at startup so
-# the CLI accepts `rtmp://` inputs as a `PacketSource`. (rtmp doesn't
-# self-register via the linkme slice yet — eventual followup.)
+# the CLI accepts `rtmp://` inputs as a `PacketSource`.
 rtmp = ["dep:oxideav-rtmp"]
 convert = ["dep:oxideav-cli-convert"]
 
 [dependencies]
-# Thin facade — `oxideav` is no longer an aggregator. It just walks the
-# linkme distributed slice that `oxideav-meta` populates on link.
+# Thin facade for the core and pipeline APIs.
 oxideav = { workspace = true }
 # Direct dep so `info <codec>` can reach `oxideav_core::HwDeviceInfo` /
 # `HwCodecCaps` without going through the umbrella's `core::` re-export
 # (it's exposed there too, but the explicit edge is clearer when we're
 # rendering engine probe output, not just running a pipeline).
 oxideav-core = { workspace = true }
-# Pulls in every codec / container / filter / source crate so they
-# self-register into `oxideav_core::REGISTRARS`. Replaces the historical
-# umbrella feature flags entirely.
+# The CLI uses oxideav_meta::register_all with the default presets.
 oxideav-meta = { workspace = true }
 oxideav-source = { workspace = true }
 oxideav-rtmp = { workspace = true, optional = true }

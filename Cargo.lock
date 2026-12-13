@@ -2486,6 +2486,7 @@ version = "0.0.6"
 dependencies = [
  "log",
  "oxideav-core",
+ "oxideav-meta",
  "oxideav-pipeline",
  "oxideav-source",
 ]
@@ -2705,7 +2706,9 @@ dependencies = [
  "oxideav-svg",
  "oxideav-tiff",
  "oxideav-webp",
+ "same-file",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3125,11 +3128,14 @@ dependencies = [
  "oxideav-bmp",
  "oxideav-celt",
  "oxideav-cinepak",
+ "oxideav-cook",
  "oxideav-core",
  "oxideav-dds",
  "oxideav-dirac",
+ "oxideav-dts",
  "oxideav-dvd",
  "oxideav-embroidery",
+ "oxideav-evc",
  "oxideav-farbfeld",
  "oxideav-fbx",
  "oxideav-ffv1",
@@ -3159,11 +3165,14 @@ dependencies = [
  "oxideav-iff",
  "oxideav-ilbc",
  "oxideav-image-filter",
+ "oxideav-indeo",
  "oxideav-jpeg2000",
  "oxideav-jpegxl",
  "oxideav-jpegxs",
+ "oxideav-lagarith",
  "oxideav-magicyuv",
  "oxideav-mesh3d",
+ "oxideav-midi",
  "oxideav-mjpeg",
  "oxideav-mkv",
  "oxideav-mod",
@@ -3209,6 +3218,7 @@ dependencies = [
  "oxideav-usdz",
  "oxideav-utvideo",
  "oxideav-vaapi",
+ "oxideav-vc2",
  "oxideav-vdpau",
  "oxideav-vfw",
  "oxideav-videotoolbox",
@@ -3218,6 +3228,7 @@ dependencies = [
  "oxideav-vp9",
  "oxideav-vrml",
  "oxideav-vulkan-video",
+ "oxideav-wavpack",
  "oxideav-wbmp",
  "oxideav-webp",
  "oxideav-wma",
@@ -3453,8 +3464,10 @@ dependencies = [
  "oxideav-core",
  "oxideav-pixfmt",
  "oxideav-source",
+ "same-file",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

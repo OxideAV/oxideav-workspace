@@ -33,6 +33,8 @@ oxideav-vorbis = { path = "crates/oxideav-vorbis", version = "0.0" }
 oxideav-opus = { path = "crates/oxideav-opus", version = "0.1" }
 oxideav-ffv1 = { path = "crates/oxideav-ffv1", version = "0.0" }
 oxideav-huffyuv = { path = "crates/oxideav-huffyuv", version = "0.0" }
+oxideav-indeo = { path = "crates/oxideav-indeo", version = "0.0" }
+oxideav-lagarith = { path = "crates/oxideav-lagarith", version = "0.0" }
 oxideav-utvideo = { path = "crates/oxideav-utvideo", version = "0.0" }
 oxideav-dirac = { path = "crates/oxideav-dirac", version = "0.0" }
 oxideav-dvd = { path = "crates/oxideav-dvd", version = "0.0" }
@@ -85,6 +87,7 @@ oxideav-g711 = { path = "crates/oxideav-g711", version = "0.0" }
 oxideav-g722 = { path = "crates/oxideav-g722", version = "0.0" }
 oxideav-aptx = { path = "crates/oxideav-aptx", version = "0.0" }
 oxideav-cook = { path = "crates/oxideav-cook", version = "0.0" }
+oxideav-dts = { path = "crates/oxideav-dts", version = "0.0" }
 oxideav-adpcm = { path = "crates/oxideav-adpcm", version = "0.0" }
 oxideav-gsm = { path = "crates/oxideav-gsm", version = "0.0" }
 oxideav-speex = { path = "crates/oxideav-speex", version = "0.0" }
@@ -189,6 +192,8 @@ oxideav-vorbis = { path = "crates/oxideav-vorbis" }
 oxideav-opus = { path = "crates/oxideav-opus" }
 oxideav-ffv1 = { path = "crates/oxideav-ffv1" }
 oxideav-huffyuv = { path = "crates/oxideav-huffyuv" }
+oxideav-indeo = { path = "crates/oxideav-indeo" }
+oxideav-lagarith = { path = "crates/oxideav-lagarith" }
 oxideav-utvideo = { path = "crates/oxideav-utvideo" }
 oxideav-dirac = { path = "crates/oxideav-dirac" }
 oxideav-dvd = { path = "crates/oxideav-dvd" }
@@ -241,6 +246,7 @@ oxideav-g711 = { path = "crates/oxideav-g711" }
 oxideav-g722 = { path = "crates/oxideav-g722" }
 oxideav-aptx = { path = "crates/oxideav-aptx" }
 oxideav-cook = { path = "crates/oxideav-cook" }
+oxideav-dts = { path = "crates/oxideav-dts" }
 oxideav-adpcm = { path = "crates/oxideav-adpcm" }
 oxideav-gsm = { path = "crates/oxideav-gsm" }
 oxideav-speex = { path = "crates/oxideav-speex" }
