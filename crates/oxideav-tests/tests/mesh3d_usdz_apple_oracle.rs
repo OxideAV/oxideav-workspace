@@ -20,28 +20,17 @@
 //!    dimensions agree within 1e-3 (Apple may rotate up-axis Y→Y or
 //!    quantise floats; tolerance accommodates both).
 //!
-//! ## Skip behaviour
+//! ## Running the oracle
 //!
-//! Two binaries are required: `usdzconvert` (Apple's converter) AND
-//! `usdcat` (Pixar's USD utility, ships with `usd-core` on PyPI).
-//! The latter is needed because Apple's converter emits binary
-//! `.usdc` layers inside the archive, and our round-1 oxideav-usdz
-//! decoder is USDA-text-only — `usdcat --usdFormat usda` re-flavours
-//! the inner layer to text without changing semantic content.
+//! The `usdz-oracle` job in `.github/workflows/ci.yml` installs Apple's
+//! `usdzconvert` and a `usdcat` shim. Its CPython 3.9 environment uses
+//! `usd-core==21.11` for the `pxr` bindings. The PyPI wheel omits the
+//! `usdcat` executable, so install the shim or a compatible USD utility.
 //!
-//! When either binary is absent the test prints a one-line notice
-//! via `eprintln!` and returns early (rather than `#[ignore]`, which
-//! is forbidden per the workspace memory rules). CI runners without
-//! the toolchain still see the test run + pass with a skip log line.
-//!
-//! Install (CI matches this):
-//!
-//! ```sh
-//! pip install usd-core   # provides `usdcat` + the `pxr` Python module
-//! git clone https://github.com/KarpelesLab/usdpython ~/usdpython
-//! # put $HOME/usdpython/usdzconvert/usdzconvert on PATH; the script
-//! # has a python3.7 shebang you may want to wrap with a python3 shim.
-//! ```
+//! CI requires both commands to succeed with `-h`. Locally, the tests
+//! print `[oracle skip]` and return early if either probe fails. Use
+//! `cargo test -p oxideav-tests --test mesh3d_usdz_apple_oracle -- --nocapture`
+//! to see those notices.
 
 use oxideav_gltf::{GltfEncoder, OutputFlavour};
 use oxideav_mesh3d::{
@@ -61,10 +50,7 @@ fn usdzconvert_available() -> bool {
         .unwrap_or(false)
 }
 
-/// Probes for `usdcat -h`. usdcat ships with `usd-core` (PyPI) and
-/// is bundled in the Apple usdpython distribution. We need it to
-/// convert Apple's binary `.usdc` layers into ASCII `.usda` so our
-/// round-1 USDA-only decoder can read them.
+/// Probe the same `usdcat` command that will repackage the archive.
 fn usdcat_available() -> bool {
     Command::new("usdcat")
         .arg("-h")
@@ -166,12 +152,8 @@ fn apple_oracle_roundtrip(scene: &Scene3D, label: &str) -> (Scene3D, Vec<u8>, Pa
         );
     }
 
-    // Apple's usdzconvert emits binary `.usdc` layers inside the
-    // archive. Our round-1 oxideav-usdz decoder is USDA-only, so we
-    // bounce through `usdcat -o ascii.usdz --usdFormat usda` to
-    // re-flavour the inner layer as ASCII USDA without changing its
-    // semantic content. usdcat ships with usd-core, so it's available
-    // alongside usdzconvert in any working USD install.
+    // Normalize Apple's binary USDC layer to ASCII USDA so this
+    // comparison always exercises the text reader.
     let apple_ascii = tmp_root.join("apple-ascii.usdz");
     let cat_output = Command::new("usdcat")
         .arg("--usdFormat")
@@ -242,9 +224,7 @@ fn position_extent(scene: &Scene3D) -> ([f32; 3], [f32; 3]) {
 fn apple_emits_decodable_usdz() {
     if !oracle_available() {
         eprintln!(
-            "[oracle skip] `usdzconvert` + `usdcat` not in PATH — \
-             install https://github.com/KarpelesLab/usdpython + \
-             `pip install usd-core` to enable"
+            "[oracle skip] usdzconvert -h or usdcat -h failed. See the usdz-oracle job in .github/workflows/ci.yml."
         );
         return;
     }

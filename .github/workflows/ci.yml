@@ -144,7 +144,9 @@ jobs:
   # provides cross-platform.
   usdz-oracle:
     name: USDZ Apple oracle (KarpelesLab/usdpython)
-    runs-on: ubuntu-latest
+    # setup-python has a CPython 3.9 x64 build for Ubuntu 24.04.
+    # Ubuntu 26.04 lacks that build, which usd-core 21.11 requires.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
 
@@ -251,7 +253,7 @@ jobs:
           which usdzconvert
           usdzconvert -h
           which usdcat
-          # Self-test: round-trip a trivial USDA→USDZ→USDA via the shim.
+          usdcat -h
           python3 -c "from pxr import Usd, Sdf; print('pxr ok')"
 
       - name: Run USDZ Apple oracle tests
