@@ -3045,7 +3045,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-io"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3827,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-videotoolbox"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "dlsym",
  "oxideav-bitstream",
