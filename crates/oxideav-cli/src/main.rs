@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 use oxideav::Registries;
 use oxideav::core::Error;
 use oxideav::core::{ReadSeek, SourceOutput};
+use oxideav::pipeline::sinks::{StagedOutput, check_output_path};
 use oxideav_source::{BufferedSource, SourceRegistry};
 use std::fs::File;
 use std::io::Write;
@@ -196,7 +197,7 @@ enum Command {
     /// Run a JSON-described transcode job.
     ///
     /// The job description is a JSON object keyed by output filename (or
-    /// `@alias` for intermediate reuse). See the oxideav-job crate docs
+    /// `@alias` for intermediate reuse). See the oxideav-pipeline crate docs
     /// for the schema. Supply the JSON inline with `--inline`, or pass a
     /// file path as the positional argument. Use `-` to read from stdin.
     Run {
@@ -238,10 +239,9 @@ enum Command {
     /// one-frame pipeline; a MP4 → MKV + resize reuses the same
     /// code path.
     ///
-    /// Supported ops: -resize, -blur, -edge, -colors, -dither,
-    /// -format, -quality, -strip. IM ops that we don't yet have a
-    /// primitive for (-rotate, -crop, -flip, …) exit with a clear
-    /// "not yet implemented" error.
+    /// Use -resize, -rotate, -crop or -flip to change geometry,
+    /// -blur, -edge, -colors or -dither for effects, and -format,
+    /// -quality or -strip to control the output.
     Convert {
         /// Forwarded verbatim to `oxideav-cli-convert`; the custom
         /// parser there handles the IM argument ordering rules.
@@ -400,17 +400,14 @@ fn main() -> ExitCode {
         Command::Run { file, inline } => {
             cmd_run(&registries, sources, file, inline, threads, &codec_prefs)
         }
-        Command::Validate { file, inline } => cmd_validate(file, inline),
-        Command::DryRun { file, inline } => cmd_dry_run(file, inline),
+        Command::Validate { file, inline } => cmd_validate(&registries, file, inline),
+        Command::DryRun { file, inline } => cmd_dry_run(&registries, file, inline),
         #[cfg(feature = "convert")]
-        Command::Convert { args } => {
-            let guard = FreshOutputs::watch(convert_output_candidates(&args));
-            guard.finish(oxideav_cli_convert::run_with_preferences(
-                &convert_args_with_threads(args, threads),
-                &registries,
-                &codec_prefs,
-            ))
-        }
+        Command::Convert { args } => oxideav_cli_convert::run_with_preferences(
+            &convert_args_with_threads(args, threads),
+            &registries,
+            &codec_prefs,
+        ),
         #[cfg(not(feature = "convert"))]
         Command::Convert { args: _ } => Err(Error::unsupported(
             "convert: oxideav was built without the `convert` feature",
@@ -484,97 +481,6 @@ fn exit_code_for(e: &Error) -> ExitCode {
     ExitCode::from(code)
 }
 
-// ─────────────────────── output hygiene ───────────────────────
-
-/// An output file written through a same-directory part file and
-/// renamed into place only when the whole command succeeded.
-///
-/// A failed transcode / remux therefore never leaves a 0-byte or
-/// half-written file behind *and* never clobbers a pre-existing
-/// output: the part file (`<name>.<pid>.oxideav-part`) is unlinked on
-/// drop unless [`commit`](Self::commit) ran. The rename is within one
-/// directory, so it needs no cross-device copy on any platform.
-struct StagedOutput {
-    target: PathBuf,
-    part: PathBuf,
-    committed: bool,
-}
-
-impl StagedOutput {
-    fn create(target: &Path) -> oxideav::core::Result<(Self, File)> {
-        let name = target.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
-            Error::invalid(format!("output path {} has no file name", target.display()))
-        })?;
-        let part = target.with_file_name(format!("{name}.{}.oxideav-part", std::process::id()));
-        // Surface "permission denied" / "no such directory" on the
-        // *user's* path, not the part file's — same directory, same
-        // answer, clearer message.
-        let file = File::create(&part).map_err(|e| {
-            Error::Io(std::io::Error::new(
-                e.kind(),
-                format!("{}: {e}", target.display()),
-            ))
-        })?;
-        Ok((
-            Self {
-                target: target.to_path_buf(),
-                part,
-                committed: false,
-            },
-            file,
-        ))
-    }
-
-    /// Move the finished part file onto the target path.
-    fn commit(mut self) -> oxideav::core::Result<()> {
-        std::fs::rename(&self.part, &self.target).map_err(|e| {
-            Error::Io(std::io::Error::new(
-                e.kind(),
-                format!("{}: rename into place: {e}", self.target.display()),
-            ))
-        })?;
-        self.committed = true;
-        Ok(())
-    }
-}
-
-impl Drop for StagedOutput {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = std::fs::remove_file(&self.part);
-        }
-    }
-}
-
-/// Unlink-on-error for outputs the CLI does not create itself
-/// (`convert` writes through `oxideav-cli-convert`, `run` through the
-/// pipeline executor): remembers which candidate paths did *not* exist
-/// beforehand and removes any of those the failed command created.
-/// Paths that already existed are never touched.
-struct FreshOutputs {
-    fresh: Vec<PathBuf>,
-}
-
-impl FreshOutputs {
-    fn watch<I: IntoIterator<Item = PathBuf>>(candidates: I) -> Self {
-        Self {
-            fresh: candidates.into_iter().filter(|p| !p.exists()).collect(),
-        }
-    }
-
-    /// On `Err`, delete every watched path that now exists.
-    fn finish<T>(self, result: oxideav::core::Result<T>) -> oxideav::core::Result<T> {
-        if result.is_err() {
-            for p in &self.fresh {
-                if p.is_file() {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
-        result
-    }
-}
-
 /// `convert`'s arguments with the global `--threads N` forwarded as
 /// its own `-threads N` op. It goes first, so a `-threads` the user
 /// wrote in the convert arguments (last one wins) still overrides it;
@@ -589,26 +495,6 @@ fn convert_args_with_threads(args: Vec<String>, threads: usize) -> Vec<String> {
     out.push(threads.to_string());
     out.extend(args);
     out
-}
-
-/// Positional-looking `convert` arguments: everything that is not a
-/// flag. The output is the last positional; flag *values* (`800x600`,
-/// `heic`) are harmless candidates because they never exist as files.
-fn convert_output_candidates(args: &[String]) -> Vec<PathBuf> {
-    let mut after_dashdash = false;
-    args.iter()
-        .filter(|a| {
-            if after_dashdash {
-                return true;
-            }
-            if a.as_str() == "--" {
-                after_dashdash = true;
-                return false;
-            }
-            !a.starts_with('-')
-        })
-        .map(PathBuf::from)
-        .collect()
 }
 
 /// Codec-selection policy shared by every subcommand. Pure-Rust
@@ -1097,6 +983,7 @@ fn cmd_remux_single(
     output: &Path,
     format_override: Option<&str>,
 ) -> oxideav::core::Result<()> {
+    check_output_path(input_label, output)?;
     let out_format = match format_override {
         Some(f) => f.to_owned(),
         None => format_for_output_path(reg, output)?,
@@ -1236,8 +1123,9 @@ fn cmd_transcode(
     prefs: &oxideav::pipeline::CodecPreferences,
     threads: usize,
 ) -> oxideav::core::Result<()> {
-    use oxideav::core::{MediaType, StreamInfo};
+    use oxideav::core::StreamInfo;
     use oxideav::pipeline::{StreamPlan, budget_from_threads, transcode_simple_in_with};
+    check_output_path(input, output)?;
     let budget = budget_from_threads(threads);
 
     let (in_format, fin) = detect_input_format(reg, sources, input, buffer_bytes)?;
@@ -1267,57 +1155,89 @@ fn cmd_transcode(
     };
     let keeps = move |index: u32| keep.as_ref().is_none_or(|k| k.contains(&index));
 
-    // Encoder options (`--codec-option KEY=VALUE`), plus one inference:
-    // a `.avif` written through the `heif` codec is an AV1 still, so
-    // `codec=av1` is filled in unless the user chose the codec.
-    let mut options = parse_codec_options(codec_options)?;
-    let avif_target = output
+    let options = parse_codec_options(codec_options)?;
+    let ext = output
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("avif"));
-    if avif_target
-        && options.get("codec").is_none()
-        && overrides.for_media(MediaType::Video) == Some("heif")
-    {
-        options.insert("codec", "av1");
-    }
-    if !options.is_empty() {
-        let defaults =
-            default_stream_codecs(reg, output, format_override, &out_format, demuxer.streams());
-        return transcode_with_options(
-            reg,
-            &mut *demuxer,
-            input,
-            output,
-            &out_format,
-            &overrides,
-            &defaults,
-            &options,
-            prefs,
-            &budget,
-            &keeps,
-        );
-    }
-
-    // Per-stream plan: pick a codec for each input stream based on the
-    // override flags, else the per-container defaults `convert` uses
-    // (see `default_stream_codecs`). The closure is invoked once per
-    // input stream by `transcode_simple` during set-up.
-    let defaults =
-        default_stream_codecs(reg, output, format_override, &out_format, demuxer.streams());
+        .unwrap_or_default();
+    let streams = demuxer.streams();
+    let defaults = default_stream_codecs(reg, output, format_override, &out_format, streams);
+    // On a sequence extension, encode the timed track even when the
+    // input includes a cover still. The HEIF still encoder would emit
+    // an image collection and lose the timeline.
+    #[cfg(feature = "convert")]
+    let sequence = oxideav_cli_convert::plan_to_job::sequence_track(ext, streams, reg)
+        .map(|(codec, _, index)| (codec, index));
+    #[cfg(not(feature = "convert"))]
+    let sequence = {
+        let codec = match ext.to_ascii_lowercase().as_str() {
+            "avifs" => Some("av1"),
+            "heics" | "heifs" => Some("hevc"),
+            _ => None,
+        };
+        codec.and_then(|c| {
+            streams
+                .iter()
+                .find(|s| {
+                    s.params.media_type == oxideav::core::MediaType::Video
+                        && !(s.time_base == oxideav::core::TimeBase::SECONDS
+                            && s.duration == Some(1))
+                })
+                .map(|s| (c, s.index))
+        })
+    };
+    let sequence = sequence.filter(|_| out_format == "heif");
     let plan_for = move |stream: &StreamInfo| -> oxideav::core::Result<StreamPlan> {
-        if !keeps(stream.index) {
-            return Ok(StreamPlan::Drop);
-        }
         let media = stream.params.media_type;
-        if let Some(codec) = overrides.for_media(media) {
-            return Ok(StreamPlan::Reencode {
-                output_codec: codec.to_owned(),
-            });
-        }
-        Ok(match defaults.get(&stream.index).cloned().flatten() {
-            Some(output_codec) => StreamPlan::Reencode { output_codec },
-            None => StreamPlan::Copy,
+        let mut options = options.clone();
+        let output_codec = if let Some((track_codec, index)) = sequence {
+            if index != stream.index {
+                return Ok(StreamPlan::Drop);
+            }
+            let requested = overrides.for_media(media);
+            if !matches!(requested, None | Some("heif" | "avif"))
+                && requested != Some(track_codec)
+                && !(track_codec == "hevc" && requested == Some("h265"))
+            {
+                return Err(Error::invalid(format!(
+                    ".{ext} sequences require the {track_codec} encoder"
+                )));
+            }
+            if let Some(codec) = options.get("codec") {
+                if codec != track_codec {
+                    return Err(Error::invalid(format!(
+                        "codec={codec} conflicts with .{ext} sequence codec {track_codec}"
+                    )));
+                }
+                let mut track_options = oxideav::core::CodecOptions::new();
+                for (key, value) in options.iter().filter(|(key, _)| *key != "codec") {
+                    track_options.insert(key, value);
+                }
+                options = track_options;
+            }
+            track_codec.to_owned()
+        } else {
+            if !keeps(stream.index) {
+                return Ok(StreamPlan::Drop);
+            }
+            let Some(codec) = overrides
+                .for_media(media)
+                .map(str::to_owned)
+                .or_else(|| defaults.get(&stream.index).cloned().flatten())
+            else {
+                return Ok(StreamPlan::Copy);
+            };
+            if codec == "heif"
+                && options.get("codec").is_none()
+                && (ext.eq_ignore_ascii_case("avif") || ext.eq_ignore_ascii_case("avifs"))
+            {
+                options.insert("codec", "av1");
+            }
+            codec
+        };
+        Ok(StreamPlan::ReencodeWithOptions {
+            output_codec,
+            options,
         })
     };
 
@@ -1343,7 +1263,7 @@ fn cmd_transcode(
     )?;
     staged.commit()?;
     println!(
-        "Transcoded {} → {} ({} stream{}): {} pkts in, {} frames decoded, {} pkts out",
+        "Transcoded {} → {} ({} stream{}): {} pkts in, {} frames decoded, {} pkts out{}",
         input,
         output.display(),
         out_format,
@@ -1351,6 +1271,11 @@ fn cmd_transcode(
         stats.packets_in,
         stats.frames_decoded,
         stats.packets_out,
+        match stats.shape_changes {
+            0 => String::new(),
+            1 => ", 1 mid-stream shape change followed".to_owned(),
+            n => format!(", {n} mid-stream shape changes followed"),
+        },
     );
     Ok(())
 }
@@ -1448,366 +1373,6 @@ fn parse_codec_options(pairs: &[String]) -> oxideav::core::Result<oxideav::core:
     Ok(opts)
 }
 
-/// Decode → encode → mux with explicit encoder options. The pipeline's
-/// `transcode_simple_with` builds encoder parameters from the input
-/// stream alone (no option channel yet), so this CLI-side loop mirrors
-/// its routing — override → re-encode, else the per-container default
-/// (`defaults`), else stream-copy — and threads `options` into every encoder's
-/// `CodecParameters::options`.
-///
-/// It also mirrors the pipeline's handling of decoder output shapes:
-/// each decoder is wrapped in a [`oxideav::StreamDecoder`], the encoder
-/// is opened for the shape the decoder reports (not only the
-/// container's claim), and a mid-stream change — the decoder's
-/// `Frame::StreamParams` event, or its generation counter for a decoder
-/// that emits none — is handed to the encoder ([`EncoderInput`]), never
-/// counted or encoded as a frame.
-#[allow(clippy::too_many_arguments)]
-fn transcode_with_options(
-    reg: &Registries,
-    demuxer: &mut dyn oxideav::core::Demuxer,
-    input: &str,
-    output: &Path,
-    out_format: &str,
-    overrides: &TranscodeCodecOverrides<'_>,
-    defaults: &std::collections::HashMap<u32, Option<String>>,
-    options: &oxideav::core::CodecOptions,
-    prefs: &oxideav::pipeline::CodecPreferences,
-    budget: &oxideav::core::ExecutionContext,
-    keeps: &dyn Fn(u32) -> bool,
-) -> oxideav::core::Result<()> {
-    use oxideav::StreamDecoder;
-    use oxideav::core::{
-        CodecId, CodecParameters, Encoder, MediaType, Packet, StreamInfo, TimeBase,
-    };
-    use oxideav::pipeline::{make_decoder_with, make_encoder_with, stream_budget};
-
-    enum Route {
-        Drop,
-        Copy,
-        Reencode {
-            decoder: Box<StreamDecoder>,
-            encoder: Box<dyn Encoder>,
-            input: Box<EncoderInput>,
-            time_base: TimeBase,
-        },
-    }
-
-    let in_streams = demuxer.streams().to_vec();
-    if in_streams.is_empty() {
-        return Err(Error::invalid("no streams in input"));
-    }
-    // Input stream index → output stream index (`u32::MAX` = dropped).
-    let mut out_index: Vec<u32> = Vec::with_capacity(in_streams.len());
-    let mut routes: Vec<Route> = Vec::with_capacity(in_streams.len());
-    let mut out_streams: Vec<StreamInfo> = Vec::with_capacity(in_streams.len());
-    // The budget split (video keeps it, audio next to video runs
-    // serial) needs to know whether any video stream is re-encoded.
-    let reencodes = |s: &StreamInfo| {
-        keeps(s.index)
-            && (overrides.for_media(s.params.media_type).is_some()
-                || defaults.get(&s.index).cloned().flatten().is_some())
-    };
-    let has_video = in_streams
-        .iter()
-        .any(|s| s.params.media_type == MediaType::Video && reencodes(s));
-    for s in &in_streams {
-        if !keeps(s.index) {
-            routes.push(Route::Drop);
-            out_index.push(u32::MAX);
-            continue;
-        }
-        out_index.push(out_streams.len() as u32);
-        let media = s.params.media_type;
-        let codec = overrides
-            .for_media(media)
-            .map(str::to_owned)
-            .or_else(|| defaults.get(&s.index).cloned().flatten());
-        let Some(codec) = codec else {
-            routes.push(Route::Copy);
-            out_streams.push(StreamInfo {
-                index: out_streams.len() as u32,
-                ..s.clone()
-            });
-            continue;
-        };
-        let codec_id = CodecId::new(&codec);
-        if !matches!(
-            media,
-            MediaType::Audio | MediaType::Video | MediaType::Subtitle
-        ) {
-            return Err(Error::unsupported(format!(
-                "cannot re-encode {media:?} stream {}",
-                s.index
-            )));
-        }
-        let stream_ctx = stream_budget(budget, media, has_video);
-        let mut decoder = make_decoder_with(&reg.codecs, &s.params, prefs)?;
-        decoder.set_execution_context(&stream_ctx);
-        // The container's parameters with the decoder's own report
-        // merged over them: the encoder is opened for what the decoder
-        // emits.
-        let decoder = Box::new(StreamDecoder::new(decoder, s.params.clone()));
-        let src = decoder.stream_params();
-        let mut enc_params = match media {
-            MediaType::Audio => {
-                let mut p = CodecParameters::audio(codec_id);
-                p.sample_rate = src.sample_rate;
-                p.channels = src.channels;
-                p.sample_format = src.sample_format;
-                p.channel_layout = src.channel_layout;
-                p
-            }
-            MediaType::Video => {
-                let mut p = CodecParameters::video(codec_id);
-                p.width = src.width;
-                p.height = src.height;
-                p.pixel_format = src.pixel_format;
-                p.frame_rate = src.frame_rate;
-                p
-            }
-            _ => CodecParameters::subtitle(codec_id),
-        };
-        enc_params.options = options.clone();
-        let input = Box::new(EncoderInput::new(s.index, decoder.stream_params().clone()));
-        let mut encoder = make_encoder_with(&reg.codecs, &enc_params, prefs)?;
-        encoder.set_execution_context(&stream_ctx);
-        let out_params = encoder.output_params().clone();
-        let time_base = match (media, out_params.sample_rate) {
-            (MediaType::Audio, Some(sr)) if sr > 0 => TimeBase::new(1, sr as i64),
-            _ => s.time_base,
-        };
-        out_streams.push(StreamInfo {
-            index: out_streams.len() as u32,
-            time_base,
-            duration: s.duration,
-            start_time: s.start_time,
-            params: out_params,
-        });
-        routes.push(Route::Reencode {
-            decoder,
-            encoder,
-            input,
-            time_base,
-        });
-    }
-
-    let (staged, file) = StagedOutput::create(output)?;
-    let mut muxer = reg
-        .containers
-        .open_muxer(out_format, Box::new(file), &out_streams)?;
-    muxer.write_header()?;
-
-    let (mut packets_in, mut frames_decoded, mut packets_out) = (0u64, 0u64, 0u64);
-    let mut shape_changes = 0u64;
-    // Drain every packet the encoder has ready onto the muxer.
-    fn drain(
-        encoder: &mut dyn Encoder,
-        out_index: u32,
-        time_base: TimeBase,
-        muxer: &mut dyn oxideav::core::Muxer,
-        packets_out: &mut u64,
-    ) -> oxideav::core::Result<()> {
-        loop {
-            match encoder.receive_packet() {
-                Ok(mut pkt) => {
-                    pkt.stream_index = out_index;
-                    pkt.time_base = time_base;
-                    muxer.write_packet(&pkt)?;
-                    *packets_out += 1;
-                }
-                Err(e) if e.is_need_more() || e.is_eof() => return Ok(()),
-                Err(e) => return Err(e),
-            }
-        }
-    }
-
-    // Pull everything `decoder` has ready into `encoder` (and the
-    // encoder's packets onto the muxer). A shape event is never a
-    // frame: it goes to the encoder's input side, which re-configures
-    // the encoder or fails the run.
-    #[allow(clippy::too_many_arguments)]
-    fn pump(
-        decoder: &mut StreamDecoder,
-        encoder: &mut dyn Encoder,
-        input: &mut EncoderInput,
-        out_index: u32,
-        time_base: TimeBase,
-        muxer: &mut dyn oxideav::core::Muxer,
-        frames_decoded: &mut u64,
-        packets_out: &mut u64,
-        shape_changes: &mut u64,
-    ) -> oxideav::core::Result<()> {
-        loop {
-            let frame = match decoder.receive_frame_or_event() {
-                Ok(f) => f,
-                Err(e) if e.is_need_more() || e.is_eof() => return Ok(()),
-                Err(e) => return Err(e),
-            };
-            // `params_changed` on a media frame: a decoder that moved
-            // its counter without an event (or refined the first
-            // shape); after an event it is false on the next frame.
-            if (frame.is_stream_params() || decoder.params_changed())
-                && input.follow(encoder, decoder.stream_params())?
-            {
-                *shape_changes += 1;
-            }
-            if frame.is_stream_params() {
-                continue;
-            }
-            *frames_decoded += 1;
-            encoder.send_frame(&frame)?;
-            drain(encoder, out_index, time_base, muxer, packets_out)?;
-        }
-    }
-
-    loop {
-        let pkt: Packet = match demuxer.next_packet() {
-            Ok(p) => p,
-            Err(e) if e.is_eof() => break,
-            Err(e) => return Err(e),
-        };
-        packets_in += 1;
-        let idx = pkt.stream_index as usize;
-        let Some(route) = routes.get_mut(idx) else {
-            continue;
-        };
-        match route {
-            Route::Drop => {}
-            Route::Copy => {
-                let mut p = pkt;
-                p.stream_index = out_index[idx];
-                muxer.write_packet(&p)?;
-                packets_out += 1;
-            }
-            Route::Reencode {
-                decoder,
-                encoder,
-                input,
-                time_base,
-            } => {
-                decoder.send_packet(&pkt)?;
-                pump(
-                    decoder,
-                    &mut **encoder,
-                    input,
-                    out_index[idx],
-                    *time_base,
-                    &mut *muxer,
-                    &mut frames_decoded,
-                    &mut packets_out,
-                    &mut shape_changes,
-                )?;
-            }
-        }
-    }
-    for (idx, route) in routes.iter_mut().enumerate() {
-        if let Route::Reencode {
-            decoder,
-            encoder,
-            input,
-            time_base,
-        } = route
-        {
-            // Pictures a reordering decoder still holds come out on
-            // flush (a shape change among them included); they reach
-            // the encoder before it is flushed.
-            decoder.flush()?;
-            pump(
-                decoder,
-                &mut **encoder,
-                input,
-                out_index[idx],
-                *time_base,
-                &mut *muxer,
-                &mut frames_decoded,
-                &mut packets_out,
-                &mut shape_changes,
-            )?;
-            encoder.flush()?;
-            drain(
-                &mut **encoder,
-                out_index[idx],
-                *time_base,
-                &mut *muxer,
-                &mut packets_out,
-            )?;
-        }
-    }
-    muxer.write_trailer()?;
-    drop(muxer);
-    staged.commit()?;
-    println!(
-        "Transcoded {} → {} ({} stream{}): {} pkts in, {} frames decoded, {} pkts out{}",
-        input,
-        output.display(),
-        out_format,
-        if packets_out == 1 { "" } else { "s" },
-        packets_in,
-        frames_decoded,
-        packets_out,
-        match shape_changes {
-            0 => String::new(),
-            1 => ", 1 mid-stream shape change followed".to_owned(),
-            n => format!(", {n} mid-stream shape changes followed"),
-        },
-    );
-    Ok(())
-}
-
-/// The input side of one re-encoded stream: the shape its encoder was
-/// opened for, kept in step with the decoder's mid-stream changes —
-/// the same policy as the pipeline's transcode routes.
-///
-/// A change that only fills in a field the encoder was opened without
-/// (`None` → `Some`) does not bother the encoder. A real change (a
-/// field both shapes state differently: picture size, pixel layout,
-/// sample rate / format, channel count) is handed to the encoder as a
-/// `Frame::StreamParams` event: an encoder that re-configures carries
-/// on (the container header keeps the first shape — core's `Muxer`
-/// has no call to re-state a stream mid-file), one that cannot fails
-/// the run with `Error::Unsupported` naming both shapes. No scaler or
-/// resampler is inserted behind the user's back.
-struct EncoderInput {
-    stream: u32,
-    params: oxideav::core::CodecParameters,
-}
-
-impl EncoderInput {
-    fn new(stream: u32, params: oxideav::core::CodecParameters) -> Self {
-        Self { stream, params }
-    }
-
-    /// Fold the decoder's current stream parameters in. `Ok(true)`
-    /// when that was a real change the encoder re-configured for.
-    fn follow(
-        &mut self,
-        encoder: &mut dyn oxideav::core::Encoder,
-        stream: &oxideav::core::CodecParameters,
-    ) -> oxideav::core::Result<bool> {
-        let mut next = self.params.clone();
-        if !next.merge_output_params(stream) {
-            return Ok(false);
-        }
-        let (old, new) = (ShapeText::of(&self.params), ShapeText::of(&next));
-        if !old.conflicts(&new) {
-            self.params = next;
-            return Ok(false);
-        }
-        let event = oxideav::core::Frame::StreamParams(Box::new(stream.clone()));
-        if let Err(why) = encoder.send_frame(&event) {
-            return Err(Error::unsupported(format!(
-                "stream {}: the input changed its shape mid-stream from {old} to {new}; \
-                 the {} encoder was opened for the former and cannot follow ({why})",
-                self.stream,
-                encoder.codec_id(),
-            )));
-        }
-        self.params = next;
-        Ok(true)
-    }
-}
-
 /// The output-describing fields of a stream, for change detection and
 /// messages (`64x48 Yuv420P`, `44100 Hz, 2 ch, S16`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1832,19 +1397,6 @@ impl ShapeText {
             channels: p.channels,
             sample_format: p.sample_format,
         }
-    }
-
-    /// A field both shapes state and disagree on.
-    fn conflicts(&self, other: &Self) -> bool {
-        fn differ<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
-            matches!((a, b), (Some(x), Some(y)) if x != y)
-        }
-        differ(self.width, other.width)
-            || differ(self.height, other.height)
-            || differ(self.pixel_format, other.pixel_format)
-            || differ(self.sample_rate, other.sample_rate)
-            || differ(self.channels, other.channels)
-            || differ(self.sample_format, other.sample_format)
     }
 }
 
@@ -1988,20 +1540,10 @@ fn cmd_run(
 ) -> oxideav::core::Result<()> {
     let _ = sources; // sources are already in `reg.sources`; the param is kept for back-compat.
     let job = parse_job(file, inline)?;
-    // File sinks the executor will create; reserved `@` sinks are not
-    // paths. A failed job leaves none of the fresh ones behind.
-    let guard = FreshOutputs::watch(
-        job.outputs
-            .keys()
-            .filter(|k| !k.starts_with('@'))
-            .map(PathBuf::from),
-    );
-    let stats = guard.finish(
-        oxideav::pipeline::Executor::new(&job, reg)
-            .with_threads(threads)
-            .with_codec_preferences(prefs.clone())
-            .run(),
-    )?;
+    let stats = oxideav::pipeline::Executor::new(&job, reg)
+        .with_threads(threads)
+        .with_codec_preferences(prefs.clone())
+        .run_staged()?;
     eprintln!(
         "oxideav run: {} packets read ({} copied, {} encoded), {} frames decoded",
         stats.packets_read, stats.packets_copied, stats.packets_encoded, stats.frames_decoded,
@@ -2009,9 +1551,13 @@ fn cmd_run(
     Ok(())
 }
 
-fn cmd_validate(file: Option<String>, inline: Option<String>) -> oxideav::core::Result<()> {
+fn cmd_validate(
+    reg: &Registries,
+    file: Option<String>,
+    inline: Option<String>,
+) -> oxideav::core::Result<()> {
     let job = parse_job(file, inline)?;
-    job.validate()?;
+    job.validate_with_codecs(&reg.codecs)?;
     // Also try to build the DAG so we surface any resolve-level errors
     // without needing an execution.
     let dag = job.to_dag()?;
@@ -2019,9 +1565,13 @@ fn cmd_validate(file: Option<String>, inline: Option<String>) -> oxideav::core::
     Ok(())
 }
 
-fn cmd_dry_run(file: Option<String>, inline: Option<String>) -> oxideav::core::Result<()> {
+fn cmd_dry_run(
+    reg: &Registries,
+    file: Option<String>,
+    inline: Option<String>,
+) -> oxideav::core::Result<()> {
     let job = parse_job(file, inline)?;
-    job.validate()?;
+    job.validate_with_codecs(&reg.codecs)?;
     let dag = job.to_dag()?;
     print!("{}", dag.describe());
     Ok(())

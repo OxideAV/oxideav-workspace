@@ -496,9 +496,9 @@ fn mp3_sample_rate_switch_concat() {
     let want = [((44_100, 2), 11), ((32_000, 2), 8)];
     assert_decodes(&ctx, "mp3_rate_44100_32000.mka", &want);
     assert_executor(&ctx, &fixture("mp3_rate_44100_32000.mka"), "audio", &want);
-    // No audio encoder re-configures for a new rate (and the transcode
-    // does not insert a resampler behind the caller's back): the run
-    // fails with a typed error naming both shapes.
+    // MP3 refuses the rate change. The PCM encoder accepts it, but
+    // the muxer cannot update the sample rate in its stream table.
+    // Both failures must identify the old and new shapes.
     for codec in ["mp3", "pcm_s16le"] {
         let (res, cap) = transcode(&ctx, &fixture("mp3_rate_44100_32000.mka"), codec);
         assert_unsupported_change(res, "44100 Hz", "32000 Hz", &format!("mp3 → {codec}"));

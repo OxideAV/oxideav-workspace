@@ -125,8 +125,8 @@ fn bench_h264_at_an_unaligned_size_decodes() {
     }
 }
 
-/// The `--codec-option` transcode path (its own decode → encode loop)
-/// takes the budget too, and drains the decoder at end of stream: the
+/// Transcoding with `--codec-option` uses the same thread budget
+/// and drains the decoder at end of stream. The
 /// fixture's B-frame reorder tail (9 of its 25 pictures) used to be
 /// lost there.
 #[test]

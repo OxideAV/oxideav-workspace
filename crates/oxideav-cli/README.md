@@ -34,13 +34,21 @@ framework knows.
 | `run` / `validate` / `dry-run` | JSON-described pipeline jobs |
 | `bench <codec>` | encode / decode throughput per backend |
 
-A stream whose shape changes mid-stream (an H.264 resolution switch,
-an MP3 sample-rate change, Motion-JPEG pictures of mixed sizes) is
-followed by `transcode` on both routes: the encoder is handed the
-decoder's `Frame::StreamParams` event and re-configures (h264, mjpeg),
-or the run fails with exit code 4 naming both shapes — nothing is
-scaled or resampled behind your back, and the event is never counted
-as a decoded frame.
+With or without `-o KEY=VALUE`, `transcode` negotiates the encoder
+input format and drains delayed frames at EOF. For H.264 in MP4 it
+selects `format=avcc` by default. For example, both commands keep
+the input video's timing and include pictures buffered by the decoder.
+
+```sh
+oxideav transcode input.mp4 output.avi --codec-video mjpeg -o quality=85
+oxideav transcode input.mp4 output.mp4 --codec-video h264
+```
+
+When the stream changes shape during decoding, the encoder receives
+a `Frame::StreamParams` event. H.264 and MJPEG can adapt to resolution
+changes. Muxers receive one audio format at open. If the output audio
+format changes or an encoder cannot adapt, the command exits with code 4
+and reports both shapes.
 
 Global `--threads N` sets the thread budget of every decoder / encoder
 a subcommand builds (`transcode`, `convert`, `run`, `bench`): `0` or
@@ -86,20 +94,23 @@ oxideav convert photo.heic -resize 1024x768 photo.jpg
 oxideav run --inline '{"photo.png": {"video": [{"convert": "rgb24",
     "input": {"from": "photo.heic"}, "codec": "png"}]}}'
 
-# Image sequences (.heics / .avis / animated .avif): stream 0 is the
-# cover still, stream 1 the `pict` track. `convert` writes the cover
-# (with a stderr note); a `%d` template fans the track out per frame
+# A sequence may include both a cover still and a timed track.
+# Use probe to check the stream indices. A single PNG takes the cover
+# and a numbered template writes the pictures of the timed track.
 oxideav probe burst.heics
 oxideav convert burst.heics cover.png
 oxideav convert burst.heics frame_%d.png
-oxideav run --inline '{"cover.png": {"video": [{"from": "burst.heics",
-    "codec": "png", "stream_selector": {"kind": "video", "index": 0}}]}}'
 
-# PNG → HEIC at the encoder defaults (HEVC intra qp 26); an .avif target
-# infers `codec=av1` on both `convert` and `transcode`
+# A timed input produces an AV1 track in .avifs (major brand avis)
+# and an HEVC track in .heics or .heifs.
+oxideav convert input.mp4 burst.avifs
+oxideav transcode input.mp4 burst.avifs --codec-video heif
+
+# Still images use HEVC for .heic and AV1 for .avif by default.
 oxideav convert photo.png photo.heic
 oxideav convert photo.png photo.avif
 oxideav transcode photo.png photo.avif --codec-video heif
+oxideav run --inline '{"photo.avif":{"video":[{"from":"photo.png","codec":"heif","codec_params":{"codec":"av1"}}]}}'
 
 # Encoder options (`oxideav info heif` lists them): `convert` takes
 # repeatable --opt KEY=VALUE (validated against the encoder's declared
@@ -115,7 +126,7 @@ oxideav transcode photo.png photo.avif --codec-video heif \
 
 | option | values | default | meaning |
 |---|---|---|---|
-| `codec` | `hevc` / `h265` / `av1` | `hevc` (`convert` and `transcode` infer `av1` for an `.avif` / `.avifs` target) | coded item codec: HEVC → `heic` brand, AV1 → `avif` brand |
+| `codec` | `hevc` / `h265` / `av1` | `hevc` (`convert` and `transcode` infer `av1` for AVIF stills) | coded item codec: HEVC → `heic` brand, AV1 → `avif` brand |
 | `mode` | `intra` / `pcm` | `intra` | HEVC: CABAC intra at `qp`, or PCM (lossless). AV1: `pcm` = lossless |
 | `qp` | `0..=51` | `26` | HEVC intra quantiser (lower = better) |
 | `quality` | `0..=100` | `60` | AV1 quality for `mode=intra` (`100` = lossless) |
@@ -148,12 +159,15 @@ any of them now).
 
 ### Exit codes
 
-Every command exits `0` on success, prints one `oxideav: <error>` line
-on stderr otherwise, and never leaves a partial output behind:
-`transcode` / `remux` write a same-directory part file
-(`<name>.<pid>.oxideav-part`) that is renamed into place only on
-success (a pre-existing output survives a failed run untouched);
-`convert` / `run` unlink any output they created before failing.
+Commands exit with `0` on success. Errors include an
+`oxideav: <error>` diagnostic on stderr.
+
+`transcode`, `remux`, `run` and the pipeline and frame writer in
+`convert` check input/output aliases and stage file outputs in the
+destination directory. A `run` job finishes all processing and writes
+every trailer before replacing any destination. A processing failure
+leaves existing files untouched. Each final rename is atomic, so a
+failure during a later rename can leave earlier files in place.
 
 | code | meaning |
 |---|---|

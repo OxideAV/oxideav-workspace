@@ -1,6 +1,6 @@
 //! Mid-stream output-shape changes (`Frame::StreamParams`) through the
 //! CLI: `probe --decode` lists them, `transcode` follows them — the
-//! pipeline route and the `--codec-option` route alike — and an encoder
+//! with and without `--codec-option` — and an encoder
 //! that cannot follow fails the run with a typed error naming both
 //! shapes. A change is never counted as a decoded frame.
 //!
@@ -77,8 +77,8 @@ fn probe_without_decode_does_not_decode() {
     assert!(!out.stdout.contains("Decoded:"), "{}", out.stdout);
 }
 
-/// The `--codec-option` route (the CLI's own decode → encode loop) and
-/// the pipeline route both hand the h264 change to the h264 encoder,
+/// With and without `--codec-option`, the pipeline hands the H.264
+/// change to the H.264 encoder,
 /// which re-configures: 12 frames decoded (the event is not one), and
 /// the output decodes back with the same switch at frame 6.
 #[test]
@@ -104,13 +104,11 @@ fn h264_switch_is_followed_by_a_reconfiguring_encoder() {
             "{tag}: {}",
             r.stdout
         );
-        if tag == "options" {
-            assert!(
-                r.stdout.contains("1 mid-stream shape change followed"),
-                "{tag}: {}",
-                r.stdout
-            );
-        }
+        assert!(
+            r.stdout.contains("1 mid-stream shape change followed"),
+            "{tag}: {}",
+            r.stdout
+        );
         let back = probe_decode(out_s);
         assert!(
             back.contains("Stream #0: 12 frames, 64x48 Yuv420P, 1 mid-stream shape change")
@@ -153,7 +151,7 @@ fn an_encoder_that_cannot_follow_fails_with_both_shapes() {
             "vp9_resize_64x48_96x64.webm",
             "--codec-video",
             "ffv1",
-            &["-o", "level=3"][..],
+            &["-o", "version=3"][..],
             "vp9_ffv1_options.mkv",
             "64x48 Yuv420P",
             "96x64 Yuv420P",
@@ -171,7 +169,7 @@ fn an_encoder_that_cannot_follow_fails_with_both_shapes() {
             "mp3_rate_44100_32000.mka",
             "--codec-audio",
             "flac",
-            &["-o", "level=5"][..],
+            &["-o", "compression_level=5"][..],
             "mp3_flac_options.flac",
             "44100 Hz",
             "32000 Hz",

@@ -1,14 +1,6 @@
-//! ape through the `oxideav_meta` aggregator.
-//!
-//! `audio_ape.rs` drives `oxideav_ape::register` directly on a
-//! hand-assembled stream. This suite covers the other half of the
-//! release: the `ape` feature is wired into `oxideav_meta::register_all`,
-//! so a consumer that only calls the aggregator must (a) resolve the
-//! `'MAC '` payload magic, (b) decode the staged docs fixtures
-//! byte-exact against their reference PCM, and (c) — since ape 0.0.4
-//! (round 453, the 3990 encoder) — find a registered `EncoderFactory`
-//! and close a whole-file encode→decode loop through registry-resolved
-//! factories with byte-exact PCM.
+//! APE through `oxideav_meta::register_all`. Check both native container
+//! demuxing and whole-file codec dispatch by payload magic, including
+//! byte-exact PCM through the registered encoder and decoder.
 //!
 //! Fixture legs skip when `docs/audio/ape/fixtures/` is not staged.
 
@@ -213,22 +205,44 @@ fn docs_fixtures_decode_byte_exact_via_register_all() {
     );
 }
 
-/// Container probing does not claim `.ape` (native carriage is the
-/// codec's own payload magic, not a container): the aggregator must
-/// leave the file to the codec path rather than mis-probing it.
+/// APE supports both whole-file codec packets and a native demuxer that
+/// emits individual APE frames. Verify both routes on the same input.
 #[test]
-fn register_all_leaves_ape_to_the_payload_magic_path() {
-    let Some(root) = fixtures_root() else {
-        eprintln!("skipping: docs/audio/ape/fixtures not staged");
-        return;
-    };
-    let file = std::fs::read(root.join("noise_stereo/input.ape")).unwrap();
+fn register_all_wires_ape_container_and_payload_magic() {
+    use oxideav_ape::{CompressionLevel, EncoderConfig, encode_pcm};
+
+    let samples: Vec<i32> = (0..700).map(|n| n * 32 - 4096).collect();
+    let cfg = EncoderConfig::new(CompressionLevel::Fast, 1, 8000, 16).with_blocks_per_frame(256);
+    let file = encode_pcm(cfg, &[samples]).unwrap();
     let ctx = meta_ctx();
-    let mut rs: Box<dyn oxideav_core::ReadSeek> = Box::new(std::io::Cursor::new(file.clone()));
-    let probed = ctx.containers.probe_input(&mut *rs, Some("ape")).ok();
-    assert!(
-        probed.is_none(),
-        "no container may claim an APE stream, got {probed:?}"
-    );
-    assert!(ctx.codecs.resolve_payload_magic_ref(&file).is_some());
+    let (whole_file_pcm, counts) = decode_all(&ctx, &file, 8000);
+    assert_eq!(counts, [256, 256, 188]);
+
+    let mut input = std::io::Cursor::new(file);
+    assert_eq!(ctx.containers.container_for_extension("ape"), Some("ape"));
+    let name = ctx.containers.probe_input(&mut input, None).unwrap();
+    assert_eq!(name, "ape");
+    let mut demux = ctx
+        .containers
+        .open_demuxer(&name, Box::new(input), &ctx.codecs)
+        .unwrap();
+    let stream = &demux.streams()[0];
+    assert_eq!(stream.params.codec_id.as_str(), "ape");
+    assert_eq!(stream.duration, Some(700));
+    let mut dec = ctx.codecs.first_decoder(&stream.params).unwrap();
+    let mut pcm = Vec::new();
+    for (pts, samples) in [(0, 256), (256, 256), (512, 188)] {
+        let packet = demux.next_packet().unwrap();
+        assert_eq!(packet.pts, Some(pts));
+        assert_eq!(packet.duration, Some(samples));
+        dec.send_packet(&packet).unwrap();
+        let Frame::Audio(frame) = dec.receive_frame().unwrap() else {
+            panic!("expected APE audio");
+        };
+        assert_eq!(frame.pts, packet.pts);
+        assert_eq!(i64::from(frame.samples), samples);
+        pcm.extend_from_slice(&frame.data[0]);
+    }
+    assert!(matches!(demux.next_packet(), Err(Error::Eof)));
+    assert_eq!(pcm, whole_file_pcm);
 }
