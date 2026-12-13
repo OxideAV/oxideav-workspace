@@ -3077,7 +3077,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-jpegxs"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "oxideav-core",
 ]
@@ -3109,7 +3109,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-meta"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "oxideav-aac",
  "oxideav-ac3",
@@ -3358,7 +3358,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-nvidia"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "dlsym",
  "linkme",
@@ -3736,7 +3736,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-theora"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "oxideav-core",
 ]
