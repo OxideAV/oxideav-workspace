@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-fbx"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "compcol 0.6.9",
  "oxideav-core",
@@ -2840,7 +2840,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-g728"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "oxideav-core",
 ]
@@ -3037,7 +3037,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-indeo"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",

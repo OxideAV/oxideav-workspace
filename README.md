@@ -99,7 +99,7 @@ and FFmpeg installed. Use `-p oxideav-flac` to select one crate. Without
 `--strict`, the runner reports missing corpus directories as skips.
 Missing files in a staged directory and failed comparisons still fail the run.
 The full run currently fails the two EVC reference sets. See the
-[EVC conformance results](https://github.com/OxideAV/oxideav-evc#conformance-isoiec-23094-4).
+[EVC conformance results](https://github.com/OxideAV/oxideav-evc#isoiec-23094-4-conformance).
 
 ## Workspace policy: clean-room, no external code
 
