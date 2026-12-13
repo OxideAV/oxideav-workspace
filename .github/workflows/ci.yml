@@ -260,20 +260,12 @@ jobs:
         run: |
           cargo test --locked -p oxideav-tests --test mesh3d_usdz_apple_oracle -- --nocapture
 
-  # 3D mesh oracle: install Blender + assimp on ubuntu-latest and run
-  # the cross-format conversion tests in oxideav-tests against both
-  # binaries. Each test feeds the same Scene3D through (a) ours-encode
-  # → oracle-convert → ours-decode and (b) ours-encode → ours-decode,
-  # then asserts mesh / vertex count and bounding-box extent agree.
-  #
-  # Strict source-isolation: Blender + assimp are invoked as opaque
-  # binaries — we never read or vendor their source. (See workspace
-  # memory `feedback_no_external_libs`.) Blender is the de-facto FBX
-  # producer because Autodesk's FBX SDK is non-redistributable; the
-  # oxideav-fbx round-1 decoder reads Blender's output directly.
+  # Use Blender and assimp as black-box converters for mesh and extent checks.
   mesh3d-oracle:
     name: 3D mesh oracle (Blender + assimp)
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04's Blender 5.0.1 fails FBX export with a missing
+    # use_space_transform property. Ubuntu 24.04 ships Blender 4.0.2.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
 
@@ -289,33 +281,17 @@ jobs:
         with:
           key: mesh3d-oracle
 
-      # `blender` (the Blender Foundation 3D suite) and `assimp-utils`
-      # (Open Asset Import Library command-line tools) are both
-      # available in the default Ubuntu archives. We ONLY use the CLI;
-      # no Python packages or extra data files beyond what the apt
-      # packages bundle.
-      #
-      # `python3-numpy` is required because Blender's bundled
-      # `io_scene_gltf2` addon `import numpy` at the top of
-      # `gltf2_blender_mesh.py`, and Ubuntu's `blender` package on
-      # 24.04 (4.0.2+dfsg-1ubuntu8) doesn't pull it in transitively.
-      # Without numpy, `bpy.ops.import_scene.gltf(...)` raises
-      # `ModuleNotFoundError: No module named 'numpy'`.
+      # Blender's glTF importer needs NumPy, packaged separately on Ubuntu.
       - name: Install Blender + assimp
         run: |
           sudo apt-get update
           sudo apt-get install -y blender assimp-utils python3-numpy
 
-      # Hard-fail if either binary is missing. Without this, the test
-      # file's eprintln! skip-when-absent path would let CI go green
-      # without actually exercising the oracles — defeating the entire
-      # purpose of the job.
+      # Tests can skip absent oracles locally. Require both probes in CI.
       - name: Verify oracles are callable
         run: |
-          which blender
-          blender --version | head -3
-          which assimp
-          assimp version | head -3
+          blender --version
+          assimp version
 
       - name: Run mesh3d Blender + assimp oracle tests
         run: |
