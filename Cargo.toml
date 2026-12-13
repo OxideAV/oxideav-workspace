@@ -96,7 +96,7 @@ oxideav-gif = { path = "crates/oxideav-gif", version = "0.0" }
 oxideav-png = { path = "crates/oxideav-png", version = "0.1" }
 oxideav-amv = { path = "crates/oxideav-amv", version = "0.0" }
 oxideav-ape = { path = "crates/oxideav-ape", version = "0.0" }
-oxideav-subtitle = { path = "crates/oxideav-subtitle", version = "0.1" }
+oxideav-subtitle = { path = "crates/oxideav-subtitle", version = ">=0.1.5, <0.3" }
 oxideav-sub-image = { path = "crates/oxideav-sub-image", version = "0.0" }
 oxideav-ass = { path = "crates/oxideav-ass", version = "0.0" }
 oxideav-prores = { path = "crates/oxideav-prores", version = "0.1" }
@@ -106,26 +106,26 @@ oxideav-avif = { path = "crates/oxideav-avif", version = "0.0" }
 oxideav-heif = { path = "crates/oxideav-heif", version = "0.0" }
 oxideav-source = { path = "crates/oxideav-source", version = "0.1" }
 oxideav-http = { path = "crates/oxideav-http", version = "0.0" }
-oxideav-sysaudio = { path = "crates/oxideav-sysaudio", version = "0.1" }
+oxideav-sysaudio = { path = "crates/oxideav-sysaudio", version = ">=0.1.1, <0.3" }
 oxideav-bmp = { path = "crates/oxideav-bmp", version = "0.1" }
 oxideav-pbm = { path = "crates/oxideav-pbm", version = "0.0" }
-oxideav-svg = { path = "crates/oxideav-svg", version = "0.2" }
+oxideav-svg = { path = "crates/oxideav-svg", version = ">=0.2, <0.4" }
 oxideav-tiff = { path = "crates/oxideav-tiff", version = "0.0" }
 oxideav-ico = { path = "crates/oxideav-ico", version = "0.0" }
-oxideav-io = { path = "crates/oxideav-io", version = "0.1" }
+oxideav-io = { path = "crates/oxideav-io", version = ">=0.1.2, <0.3" }
 oxideav-rtmp = { path = "crates/oxideav-rtmp", version = "0.0" }
 oxideav-flv = { path = "crates/oxideav-flv", version = "0.0" }
-oxideav-scene = { path = "crates/oxideav-scene", version = "0.1" }
+oxideav-scene = { path = "crates/oxideav-scene", version = ">=0.1.4, <0.3" }
 oxideav-cli-convert = { path = "crates/oxideav-cli-convert", version = "0.0" }
 oxideav-generator = { path = "crates/oxideav-generator", version = "0.1" }
 oxideav-ttf = { path = "crates/oxideav-ttf", version = "0.1" }
 oxideav-otf = { path = "crates/oxideav-otf", version = "0.1" }
 oxideav-wma = { path = "crates/oxideav-wma", version = "0.0" }
-oxideav-scribe = { path = "crates/oxideav-scribe", version = "0.1" }
+oxideav-scribe = { path = "crates/oxideav-scribe", version = ">=0.1.10, <0.3" }
 oxideav-raster = { path = "crates/oxideav-raster", version = "0.1" }
 oxideav-musepack = { path = "crates/oxideav-musepack", version = "0.0" }
 oxideav-wavpack = { path = "crates/oxideav-wavpack", version = "0.0" }
-oxideav-pdf = { path = "crates/oxideav-pdf", version = "0.2" }
+oxideav-pdf = { path = "crates/oxideav-pdf", version = ">=0.2.2, <0.4" }
 oxideav-nsf = { path = "crates/oxideav-nsf", version = "0.0" }
 oxideav-tga = { path = "crates/oxideav-tga", version = "0.0" }
 oxideav-hdr = { path = "crates/oxideav-hdr", version = "0.0" }

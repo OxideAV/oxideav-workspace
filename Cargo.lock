@@ -2575,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-audiotoolbox"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "dlsym",
  "oxideav-core",
@@ -3571,7 +3571,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-scribe"
-version = "0.1.10"
+version = "0.2.0"
 dependencies = [
  "intl",
  "oxideav-core",
@@ -3661,7 +3661,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-sysaudio"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "dlsym",
 ]
@@ -3754,7 +3754,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-tta"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
