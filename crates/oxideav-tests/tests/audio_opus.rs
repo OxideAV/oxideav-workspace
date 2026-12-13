@@ -40,25 +40,20 @@ const SAMPLE_RATE: u32 = 48000;
 /// Compose a mapping-family-0 `OpusHead` (RFC 7845 §5.1) with zero
 /// pre-skip, for muxing our own packet streams.
 fn opus_head(channels: u8) -> Vec<u8> {
-    let head = OpusHead {
-        version: 1,
-        channel_count: channels,
-        pre_skip: 0,
-        input_sample_rate: SAMPLE_RATE,
-        output_gain_q7_8: 0,
-        mapping_family: 0,
-        mapping: ChannelMappingTable {
-            stream_count: 1,
-            coupled_count: if channels == 2 { 1 } else { 0 },
-            mapping: if channels == 2 { vec![0, 1] } else { vec![0] },
-        },
-    };
+    let head = OpusHead::new(
+        1,
+        channels,
+        0,
+        SAMPLE_RATE,
+        0,
+        0,
+        ChannelMappingTable::new(1, u8::from(channels == 2), (0..channels).collect()),
+    );
     head.compose().expect("compose OpusHead")
 }
 
 /// Mux a run of Opus packets into a physical Ogg/Opus stream through
-/// the container registry. `samples_per_packet` drives the granule
-/// positions (packet `pts` carries the granule for the Ogg muxer).
+/// the container registry using packet start timestamps and durations.
 fn mux_to_ogg(tag: &str, packets: &[Vec<u8>], channels: u8, samples_per_packet: i64) -> Vec<u8> {
     let mut params = CodecParameters::audio(CodecId::new("opus"));
     params.sample_rate = Some(SAMPLE_RATE);
@@ -84,13 +79,13 @@ fn mux_to_ogg(tag: &str, packets: &[Vec<u8>], channels: u8, samples_per_packet: 
             .open_muxer("ogg", ws, std::slice::from_ref(&stream))
             .expect("open ogg muxer");
         mux.write_header().expect("write header");
-        let mut granule = 0i64;
+        let mut pts = 0i64;
         for pkt in packets {
-            granule += samples_per_packet;
             let p = Packet::new(0, TimeBase::new(1, SAMPLE_RATE as i64), pkt.clone())
-                .with_pts(granule)
+                .with_pts(pts)
                 .with_duration(samples_per_packet);
             mux.write_packet(&p).expect("write packet");
+            pts += samples_per_packet;
         }
         mux.write_trailer().expect("write trailer");
     }
@@ -430,19 +425,15 @@ fn opus_head_full(
     coupled_count: u8,
     mapping: Vec<u8>,
 ) -> Vec<u8> {
-    OpusHead {
-        version: 1,
-        channel_count: channels,
+    OpusHead::new(
+        1,
+        channels,
         pre_skip,
-        input_sample_rate: SAMPLE_RATE,
-        output_gain_q7_8: gain_q7_8,
+        SAMPLE_RATE,
+        gain_q7_8,
         mapping_family,
-        mapping: ChannelMappingTable {
-            stream_count,
-            coupled_count,
-            mapping,
-        },
-    }
+        ChannelMappingTable::new(stream_count, coupled_count, mapping),
+    )
     .compose()
     .expect("compose OpusHead")
 }
@@ -674,23 +665,27 @@ fn registry_encoder_decoder_round_trip() {
             Err(e) => panic!("encode error: {e:?}"),
         }
     }
-    assert_eq!(
-        packets.len(),
-        50,
-        "48000 samples at 20 ms/packet is exactly 50 packets"
-    );
-
     // The encoder publishes a complete OpusHead for container layers.
     let out = enc.output_params().clone();
     let head = OpusHead::parse(&out.extradata).expect("output_params carries an OpusHead");
     assert_eq!(head.channel_count, 2);
     assert!(head.pre_skip > 0, "encoder must declare its warmup");
 
+    // The last packet also carries the encoder lookahead. Its duration
+    // includes only the samples to present before end trimming.
+    let length = pcm.len() / 2 + usize::from(head.pre_skip);
+    let packet_count = packets.len();
+    assert_eq!(packet_count, length.div_ceil(960));
+    assert_eq!(
+        packets.iter().map(|p| p.duration.unwrap()).sum::<i64>(),
+        length as i64
+    );
+    // The raw packet helper has no container durations to trim the tail.
     let data: Vec<Vec<u8>> = packets.into_iter().map(|p| p.data).collect();
     let decoded = decode_via_registry(&out, &data);
     assert_eq!(
         decoded.len(),
-        (50 * 960 - head.pre_skip as usize) * 2,
+        (packet_count * 960 - head.pre_skip as usize) * 2,
         "decode honours the encoder's declared pre-skip"
     );
 

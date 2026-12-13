@@ -502,7 +502,7 @@ fn completed_stream_type_map_round_trips() {
         ("mp3", false, "mp2"),
         ("aac", false, "aac"),
         ("mpeg1video", true, "mpeg1video"),
-        ("mpeg4", true, "mpeg4"),
+        ("mpeg4", true, "mpeg4video"),
         ("jpeg2000", true, "jpeg2000"),
     ];
     for (codec, video, expect) in cases {

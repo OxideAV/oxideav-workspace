@@ -9,12 +9,12 @@
 //! |----------------------|------|------|-----|
 //! | target position deltas | ✓  | ✓    | ✓   |
 //! | target names         | ✓    | ✓    | ✓   |
-//! | in-between shapes    | dropped | ✓ | dropped |
+//! | in-between shapes    | dropped | ✓ | ✓ |
 //! | mesh weights         | ✓    | node-level, unanimated only | ✓ |
 //! | MorphWeights anim    | ✓    | ✓    | ✓   |
 //!
-//! glTF has no in-between encoding and the FBX deformer path does not
-//! read `FullWeights`, so both return `inbetweens` empty; USDZ authors
+//! glTF has no in-between encoding. FBX preserves the in-between
+//! shapes in both binary and ASCII files. USDZ authors
 //! a static blend state from `Node::weights` only when no animation
 //! drives the node, so `Mesh::weights` defaults on an animated node are
 //! dropped. The legs pin each gap so a future lift shows up as a test
@@ -252,7 +252,7 @@ fn usdz_round_trip_keeps_inbetweens_too() {
 }
 
 #[test]
-fn fbx_round_trip_keeps_names_weights_animation_drops_inbetweens() {
+fn fbx_round_trip_keeps_names_weights_animation_and_inbetweens() {
     let src = morph_scene();
     for form in [FbxOutputForm::Binary, FbxOutputForm::Ascii] {
         let bytes = FbxEncoder::new()
@@ -260,7 +260,7 @@ fn fbx_round_trip_keeps_names_weights_animation_drops_inbetweens() {
             .encode(&src)
             .expect("fbx encode");
         let dec = FbxDecoder::new().decode(&bytes).expect("fbx decode");
-        check(&format!("fbx/{form:?}"), &src, &dec, false, true);
+        check(&format!("fbx/{form:?}"), &src, &dec, true, true);
     }
 }
 
