@@ -58,10 +58,8 @@
 //!   reads the `GlobalSettings/Properties70/UnitScaleFactor` field via
 //!   `FbxDecoder::last_document`, asserts the scaled extents match the
 //!   GLB baseline.
-//! - `assimp_info_extents_consistent_with_ours` — shells out to
-//!   `assimp info` and parses its "Bounding box min/max" lines.
-//!
-//! Total 12 tests in this file.
+//! - `assimp_info_extents_consistent_with_ours` compares the bounds from
+//!   `assimp info` against the source brick and the decoded scene.
 //!
 //! ## Skip behaviour
 //!
@@ -922,43 +920,24 @@ fn canonicalise_unit_only(scene: &Scene3D, extra_scale: f32) -> CanonicalExtents
     }
 }
 
-/// Read the FBX `GlobalSettings/Properties70` `UnitScaleFactor`
-/// double from a freshly-decoded FbxDocument.
-///
-/// FBX files persist their authoring unit as a scalar multiplier on
-/// the file's positions: `metres_per_file_unit = UnitScaleFactor /
-/// 100`. Blender's default writer emits `1.0` (= centimetres). Maya's
-/// "Working Units = metres" emits `100.0`.
-///
-/// Returns `1.0` if the field is missing — Properties70 carries
-/// optional defaults, and several roundtrip-without-GlobalSettings
-/// fixtures in the wild rely on the centimetre default.
-fn fbx_unit_scale_factor(decoder: &FbxDecoder) -> f64 {
-    let Some(doc) = decoder.last_document.as_ref() else {
-        return 1.0;
-    };
-    let Some(globals) = doc.root.child("GlobalSettings") else {
-        return 1.0;
-    };
-    let Some(props70) = globals.child("Properties70") else {
-        return 1.0;
-    };
-    // Properties70 children are all named "P". Each "P" has properties
-    // (name, type1, type2, flags, value...). UnitScaleFactor's value
-    // lives at properties[4] as an F64. We don't validate type1/type2
-    // — many Blender-emitted FBXes leave them as empty strings.
-    for p in props70.children_named("P") {
-        if p.properties.first().and_then(FbxProperty::as_str) != Some("UnitScaleFactor") {
-            continue;
-        }
-        if let Some(FbxProperty::F64(v)) = p.properties.get(4) {
-            return *v;
-        }
-        if let Some(FbxProperty::F32(v)) = p.properties.get(4) {
-            return *v as f64;
-        }
+/// Read the explicit scale from Blender's FBX. Falling back to a
+/// default here would hide a decoder that discarded the property.
+fn fbx_unit_scale_factor(decoder: &FbxDecoder) -> Option<f64> {
+    let doc = decoder.last_document.as_ref()?;
+    let props = doc.root.child("GlobalSettings")?.child("Properties70")?;
+    let scale = props
+        .children_named("P")
+        .find(|p| p.properties.first().and_then(FbxProperty::as_str) == Some("UnitScaleFactor"))?;
+    match scale.properties.get(4)? {
+        FbxProperty::F64(v) => Some(*v),
+        FbxProperty::F32(v) => Some(f64::from(*v)),
+        _ => None,
     }
-    1.0
+}
+
+#[test]
+fn missing_fbx_properties_do_not_imply_a_scale() {
+    assert_eq!(fbx_unit_scale_factor(&FbxDecoder::new()), None);
 }
 
 /// Brick fixture: 2 × 3 × 4 axis-aligned box at the origin. Used by
@@ -1140,14 +1119,8 @@ fn cube_extents_match_blender_canonical() {
     }
 }
 
-/// Drive Blender to author a fresh FBX (which carries Blender's
-/// default `UnitScaleFactor=1.0`, i.e. centimetres) and assert our
-/// decoder surfaces the UnitScaleFactor we expect.
-///
-/// We don't (yet) push UnitScaleFactor into `scene.unit` — the FBX
-/// scene builder hard-codes `Unit::Centimetres`. But the field IS
-/// available on the `FbxDocument` via `last_document`, and that's what
-/// the test brief asks us to verify.
+/// Check the unit scale stored in a Blender-authored FBX and compare
+/// its scaled dimensions with the source GLB.
 #[test]
 fn fbx_unitscalefactor_applied() {
     if !blender_available() {
@@ -1194,7 +1167,8 @@ fn fbx_unitscalefactor_applied() {
     //    test's load-bearing assertion is that the field is *parsed*
     //    from the FBX header — earlier FbxDecoder rounds did not
     //    surface it at all.
-    let unit_scale = fbx_unit_scale_factor(&decoder);
+    let unit_scale =
+        fbx_unit_scale_factor(&decoder).expect("missing or invalid FBX UnitScaleFactor");
     eprintln!("[fbx unit-scale] {unit_scale}");
     assert!(
         unit_scale > 0.0 && unit_scale.is_finite(),
@@ -1232,8 +1206,8 @@ fn fbx_unitscalefactor_applied() {
     );
 }
 
-/// Drive `assimp info` and parse its "Bounding box min/max" lines.
-/// Compare against our canonical extents. Skips if assimp absent.
+/// Compare the raw brick dimensions and canonical extents for each
+/// format. An installed assimp must report usable bounds for all three.
 #[test]
 fn assimp_info_extents_consistent_with_ours() {
     if !assimp_available() {
@@ -1246,51 +1220,39 @@ fn assimp_info_extents_consistent_with_ours() {
     let dir = fresh_tempdir("extents_assimp");
     let scene = build_brick_scene();
 
-    // assimp's OBJ + glTF importers are the most reliable; STL is too
-    // (per-triangle, but the bbox is still well-defined).
-    let mut entries: Vec<(&str, PathBuf, Axis, Unit)> = Vec::new();
+    let stl = dir.join("brick.stl");
+    let obj = dir.join("brick.obj");
+    let glb = dir.join("brick.glb");
+    encode_stl(&scene, &stl);
+    encode_obj(&scene, &obj);
+    encode_glb(&scene, &glb);
 
-    let p = dir.join("brick.stl");
-    encode_stl(&scene, &p);
-    entries.push(("stl", p, Axis::PosZ, Unit::Metres));
-
-    let p = dir.join("brick.obj");
-    encode_obj(&scene, &p);
-    entries.push(("obj", p, Axis::PosY, Unit::Metres));
-
-    let p = dir.join("brick.glb");
-    encode_glb(&scene, &p);
-    entries.push(("glb", p, Axis::PosY, Unit::Metres));
-
-    for (label, path, up, unit) in &entries {
-        let Some(assimp_ext) = assimp_info_extents(path) else {
-            eprintln!("[oracle skip] assimp info could not parse {label}'s bbox");
-            continue;
-        };
-        // assimp reports bbox in the file's *own* frame (it doesn't
-        // permute axes on import), so we canonicalise its output the
-        // same way we would canonicalise ours.
-        let assimp_canon = CanonicalExtents {
-            x: assimp_ext[0],
-            y: assimp_ext[1],
-            z: assimp_ext[2],
-        };
-        let permuted = axis_permute([assimp_canon.x, assimp_canon.y, assimp_canon.z], *up);
-        let assimp_final = CanonicalExtents {
-            x: permuted[0] * unit.to_metres(),
-            y: permuted[1] * unit.to_metres(),
-            z: permuted[2] * unit.to_metres(),
-        };
-        let expected = CanonicalExtents {
-            x: 2.0,
-            y: 3.0,
-            z: 4.0,
-        };
-        eprintln!("[assimp info] {label}: {assimp_final:?} expected={expected:?}");
+    for (path, decoded, up, unit) in [
+        (&stl, decode_stl(&stl), Axis::PosZ, Unit::Millimetres),
+        (&obj, decode_obj(&obj), Axis::PosY, Unit::Metres),
+        (&glb, decode_gltf(&glb), Axis::PosY, Unit::Metres),
+    ] {
+        // The encoders preserve positions. Assimp reports the file's
+        // original axes and units, before any change to Z-up metres.
+        let raw = assimp_info_extents(path);
+        for (i, expected) in [2.0, 3.0, 4.0].into_iter().enumerate() {
+            assert!(
+                (raw[i] - expected).abs() < CanonicalExtents::TOL_ABS,
+                "{}: unexpected assimp bounds {raw:?} for the 2×3×4 brick",
+                path.display(),
+            );
+        }
+        let [x, y, z] = axis_permute(raw, up).map(|v| v * unit.to_metres());
+        let oracle = CanonicalExtents { x, y, z };
+        let ours = canonicalise(&decoded, 1.0);
+        eprintln!(
+            "[assimp info] {}: oracle={oracle:?} ours={ours:?}",
+            path.display()
+        );
         assert!(
-            assimp_final.approx_eq(&expected),
-            "{label}: assimp info canonical extents diverge from expected \
-             (2,3,4): got {assimp_final:?} (raw={assimp_ext:?})"
+            oracle.approx_eq(&ours),
+            "{}: assimp bounds {oracle:?} disagree with decoded bounds {ours:?}",
+            path.display(),
         );
     }
 }
@@ -1371,59 +1333,92 @@ fn parse_bbox_dims_line(text: &str) -> Option<CanonicalExtents> {
     None
 }
 
-/// Drive `assimp info <file>` and parse the "Bounding box" line.
-/// assimp's output format is:
-///   Bounding box min: X Y Z
-///   Bounding box max: X Y Z
-/// We compute `max - min` per axis. Returns `None` if either line is
-/// absent or parse fails — caller treats that as "skip this format".
-fn assimp_info_extents(path: &Path) -> Option<[f32; 3]> {
-    let out = Command::new("assimp").arg("info").arg(path).output().ok()?;
-    if !out.status.success() {
-        eprintln!(
-            "[assimp info] exit {:?} on {}\nstderr:\n{}",
-            out.status,
-            path.display(),
-            String::from_utf8_lossy(&out.stderr),
-        );
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut min: Option<[f32; 3]> = None;
-    let mut max: Option<[f32; 3]> = None;
+fn assimp_info_extents(path: &Path) -> [f32; 3] {
+    let out = Command::new("assimp")
+        .arg("info")
+        .arg(path)
+        .output()
+        .expect("spawn assimp info");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "assimp info {} failed ({}):\n{stdout}\n{stderr}",
+        path.display(),
+        out.status,
+    );
+    parse_assimp_extents(&stdout).unwrap_or_else(|| {
+        panic!(
+            "assimp info {} returned no valid bounds:\n{stdout}\n{stderr}",
+            path.display()
+        )
+    })
+}
+
+/// Assimp 5 and 6 print `Minimum point (x y z)` and `Maximum point (x y z)`.
+/// Accept the older colon-delimited labels as well.
+fn parse_assimp_extents(text: &str) -> Option<[f32; 3]> {
+    let (mut min, mut max) = (None, None);
     for line in text.lines() {
-        let line = line.trim();
-        // assimp formats vary by version; tolerate both "Min" /
-        // "Max" and "Bounding box min:" / "Bounding box max:".
-        let lower = line.to_ascii_lowercase();
-        let parse_three = |after: &str| -> Option<[f32; 3]> {
-            let nums: Vec<f32> = after
-                .split(|c: char| {
-                    !c.is_ascii_digit() && c != '.' && c != '-' && c != '+' && c != 'e' && c != 'E'
-                })
-                .filter_map(|s| s.parse::<f32>().ok())
-                .collect();
-            if nums.len() >= 3 {
-                Some([nums[0], nums[1], nums[2]])
-            } else {
-                None
-            }
-        };
-        if let Some(rest) = lower
-            .strip_prefix("bounding box min")
+        let lower = line.trim().to_ascii_lowercase();
+        let (bound, rest) = if let Some(rest) = lower
+            .strip_prefix("minimum point")
+            .or_else(|| lower.strip_prefix("bounding box min"))
             .or_else(|| lower.strip_prefix("min:"))
         {
-            if let Some(v) = parse_three(rest) {
-                min = Some(v);
-            }
+            (&mut min, rest)
         } else if let Some(rest) = lower
-            .strip_prefix("bounding box max")
+            .strip_prefix("maximum point")
+            .or_else(|| lower.strip_prefix("bounding box max"))
             .or_else(|| lower.strip_prefix("max:"))
-            && let Some(v) = parse_three(rest)
         {
-            max = Some(v);
+            (&mut max, rest)
+        } else {
+            continue;
+        };
+        let mut values = rest
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, ':' | '(' | ')' | ','))
+            .filter(|s| !s.is_empty());
+        let mut point = [0.0_f32; 3];
+        for v in &mut point {
+            *v = values.next()?.parse().ok()?;
+            if !v.is_finite() {
+                return None;
+            }
         }
+        if values.next().is_some() {
+            return None;
+        }
+        *bound = Some(point);
     }
-    let (mn, mx) = (min?, max?);
-    Some([mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]])
+    let (min, max) = (min?, max?);
+    let extents = std::array::from_fn(|i| max[i] - min[i]);
+    extents
+        .iter()
+        .all(|v| v.is_finite() && *v >= 0.0)
+        .then_some(extents)
+}
+
+#[test]
+fn assimp_bounds_accept_point_and_box_labels() {
+    for text in [
+        "Maximum depth 2\nMinimum point      (-1.0 2e0 3)\nMaximum point (1 5 7)",
+        "Bounding box min: -1, 2, 3\nBounding box max: 1, 5, 7",
+        "Min: -1 2 3\nMax: 1 5 7",
+    ] {
+        assert_eq!(parse_assimp_extents(text), Some([2.0, 3.0, 4.0]));
+    }
+}
+
+#[test]
+fn assimp_bounds_reject_missing_or_invalid_coordinates() {
+    for text in [
+        "Maximum depth 2",
+        "Minimum point (0 0 0)",
+        "Minimum point (0 0)\nMaximum point (1 2 3)",
+        "Minimum point (0 0 0)\nMaximum point (1 NaN 3)",
+        "Minimum point (0 0 0)\nMaximum point (1 -1 3)",
+    ] {
+        assert_eq!(parse_assimp_extents(text), None);
+    }
 }
