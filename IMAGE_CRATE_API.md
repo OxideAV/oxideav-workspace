@@ -21,7 +21,9 @@ with two layers:
 1. **The per-crate standalone layer.** `oxideav-png`, `oxideav-mjpeg`,
    `oxideav-heif`, … each expose the same small vocabulary at their
    root, usable with `default-features = false` and no `oxideav-core`.
-   It returns pixels as plain `Vec<u8>` plus width, height and a
+   HEIF and AVIF expose inspection and the container model in this mode.
+   Enable `registry` for their pixel encoders and decoders.
+   For standalone pixel codecs the API returns a `Vec<u8>` plus width, height and a
    pixel-format tag, which is what Rust image consumers expect from the
    `png`, `jpeg-decoder` or `image` crates. No shared types crate is
    needed; consistency comes from every crate using the same names and
@@ -135,16 +137,13 @@ registry = ["dep:oxideav-core", …]   # framework integration
   pixel-format enums map 1:1 by name), and the framework `Decoder` /
   `Encoder` that call the Layer-1 functions. One implementation; the
   registry path is a thin adapter.
-- Container image formats whose pixels come from a video codec
-  (HEIF/HEIC via HEVC or AV1, AVIF, ICO-with-PNG, TIFF-with-JPEG) keep
-  `decode` / `decode_rgba8` behind `registry`, because codec crates are
-  framework-only by rule. Standalone they still expose `probe`, `info`,
-  the container model, and composition over caller-supplied planes,
-  and say so in their README.
-- No crate may be `oxideav-core`-hard. jpegxl, iff and svg are the
-  current exceptions to fix (svg's standalone `decode` rasterises only
-  if `oxideav-raster` becomes core-optional; otherwise `probe` / `info`
-  + its vector API).
+- HEIF and AVIF use the registry for HEVC or AV1 pixel coding. Their
+  standalone APIs expose `probe`, `info` and the container model. The
+  `decode*` and `encode*` pixel functions require `registry`.
+- For embedded payloads such as PNG in ICO or JPEG in TIFF, check
+  the payload-specific features in the format crate.
+- The `oxideav-core` dependency is optional throughout the standalone
+  layer, including JPEG XL, IFF and SVG.
 
 ### Behaviour
 
@@ -238,7 +237,7 @@ These are part of the contract.
 - **Profile-level resource bounds** (JPEG XL Annex M) default to the lowest level and widen only when the file signals a higher one (`jxll`).
 - **Framework demuxers of indexed formats** keep emitting what they emit today until the fleet sweep flips bmp / tga / iff to native `Pal8` + palette side-channel together, so umbrella pins change once.
 
-Layer 1 status: waves 1–5 done 2026-10-04 — png, mjpeg, heif, avif, webp, gif, tiff, bmp, qoi, tga, pcx, pbm, farbfeld, wbmp, hdr, openexr, dds, ico, pict, icer, jpeg2000, jpegxs, jpegxl, iff, svg. jpegxl, iff and svg build without `oxideav-core` for the first time. The fleet sweep (round 470) applied the deferred items on every crate; next is Layer 2.
+Layer 1 status: waves 1–5 done 2026-10-04 — png, mjpeg, heif, avif, webp, gif, tiff, bmp, qoi, tga, pcx, pbm, farbfeld, wbmp, hdr, openexr, dds, ico, pict, icer, jpeg2000, jpegxs, jpegxl, iff, svg. jpegxl, iff and svg build without `oxideav-core` for the first time. The fleet sweep (round 470) applied the deferred items. The standalone build check covers the APIs available with default features disabled, including the HEIF and AVIF exceptions above.
 
 ### Rulings added after the fleet sweep (round 470, 2026-10-04)
 

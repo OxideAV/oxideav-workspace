@@ -17,11 +17,12 @@ backends, or `--no-hwaccel` to keep them out entirely.
 
 ## Usage
 
-`oxideav` is a binary (prebuilt tarballs on GitHub Releases; or
-`cargo build -p oxideav-cli` in the workspace). Every codec, container
-and filter the workspace links is registered at start-up through
-`oxideav-meta`, so the subcommands below work on any format the
-framework knows.
+Build the `oxideav` binary with `cargo build --locked -p oxideav-cli`
+after [checking out the workspace snapshot](../../README.md#build-and-try-the-cli).
+The CLI uses the default [registry presets](https://github.com/OxideAV/oxideav-meta#readme).
+Use `oxideav list` and `oxideav info <codec>` to check which operations
+and backends are available in your build. A standalone crate can expose
+additional functionality outside the registry.
 
 | Subcommand | What it does |
 |---|---|
