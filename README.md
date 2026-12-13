@@ -81,6 +81,11 @@ Commit both lockfiles with the workspace integration changes. Run
 `git -C crates/oxideav-pipeline status`, for example, to inspect a
 sibling separately. The parent Git repository ignores these checkouts.
 
+Run `./scripts/check-ci.sh --failing-only` with an authenticated GitHub
+CLI to list failing, pending and unchecked default branches. The summary
+excludes Release-plz jobs. Check the release PR and publication workflow
+separately before relying on a new crate version.
+
 Run `cargo test --locked -p oxideav-cli --test media_seek` to check seeking
 and packet timestamps on generated files. For independent comparisons,
 install FFmpeg 6 or newer with libx264 and libopus, and make

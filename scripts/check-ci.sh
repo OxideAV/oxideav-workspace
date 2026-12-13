@@ -1,15 +1,15 @@
 #!/bin/bash
-# Query the GitHub status of every OxideAV/oxideav-* repo's master in
-# a single GraphQL call and print a colour-coded summary. Far faster
-# than running `cargo clippy --workspace` locally — useful as a quick
-# "is anything red right now?" check.
+# Check the default branch of each OxideAV repository with the GitHub CLI.
+# The summary excludes Release-plz publication jobs. Pending checks stay
+# visible until every build finishes.
 #
-# Usage:
-#   ./scripts/check-ci.sh                 # report all repos (sorted)
-#   ./scripts/check-ci.sh --failing-only  # only show repos in non-SUCCESS state
-#   ./scripts/check-ci.sh --json          # raw JSON (e.g. for jq piping)
+# Usage
+#   ./scripts/check-ci.sh
+#   ./scripts/check-ci.sh --failing-only  # includes pending or missing checks
+#   ./scripts/check-ci.sh --json          # raw GitHub response pages
 #
-# Exits non-zero if any repo's master is in FAILURE / ERROR state.
+# Summary exit codes are 1 for failed CI and 2 for query or parsing errors.
+# Raw JSON mode only reports query errors.
 
 set -uo pipefail
 
@@ -30,10 +30,6 @@ else
     R=""; G=""; Y=""; D=""; B=""; N=""
 fi
 
-# Single GraphQL request. `statusCheckRollup` aggregates every check
-# (Actions + status contexts) into one of: SUCCESS, FAILURE, PENDING,
-# ERROR, EXPECTED. `null` means "no checks ran" (rare — empty repo or
-# branch never CI'd). Page if the org grows past 100 repos.
 read -r -d '' QUERY <<'EOF' || true
 query($endCursor: String) {
   organization(login: "OxideAV") {
@@ -51,7 +47,9 @@ query($endCursor: String) {
               # script can ignore Release-plz-only failures (publishing
               # plumbing) and only flag CI workflow regressions.
               checkSuites(first: 20) {
+                pageInfo { hasNextPage }
                 nodes {
+                  status
                   workflowRun { workflow { name } }
                   conclusion
                 }
@@ -65,7 +63,7 @@ query($endCursor: String) {
 }
 EOF
 
-raw="$(gh api graphql --paginate -f query="$QUERY" 2>&1)" || {
+raw="$(gh api graphql --paginate -f query="$QUERY")" || {
     echo "error: gh api graphql failed:" >&2
     echo "$raw" >&2
     exit 2
@@ -76,61 +74,7 @@ if [ $JSON_OUT -eq 1 ]; then
     exit 0
 fi
 
-# Flatten paginated responses + filter to oxideav-* and sort.
-rows="$(echo "$raw" | python3 -c '
-import json, sys
-data = sys.stdin.read()
-# `gh --paginate` concatenates JSON objects; split on closing brace + opening brace.
-chunks = []
-depth = 0
-buf = ""
-for ch in data:
-    buf += ch
-    if ch == "{": depth += 1
-    elif ch == "}":
-        depth -= 1
-        if depth == 0:
-            chunks.append(buf)
-            buf = ""
-rows = []
-for chunk in chunks:
-    try:
-        obj = json.loads(chunk)
-    except json.JSONDecodeError:
-        continue
-    repos = obj.get("data", {}).get("organization", {}).get("repositories", {}).get("nodes", [])
-    for r in repos:
-        name = r.get("name", "")
-        if not name.startswith("oxideav"):
-            continue
-        ref = r.get("defaultBranchRef") or {}
-        target = ref.get("target") or {}
-        suites = (target.get("checkSuites") or {}).get("nodes", []) or []
-        # Distinguish "CI workflow failed" (real regression) from
-        # "Release-plz workflow failed" (publishing plumbing). We
-        # report the worst CI conclusion; if no CI conclusion is
-        # FAILURE/ERROR but Release-plz failed, report SUCCESS — the
-        # publishing side gets its own cleanup elsewhere.
-        ci_state = "NONE"
-        for s in suites:
-            wf = ((s.get("workflowRun") or {}).get("workflow") or {}).get("name", "")
-            conc = s.get("conclusion") or ""
-            # Treat anything not literally "Release-plz" as a CI workflow.
-            if wf == "Release-plz":
-                continue
-            if conc in ("FAILURE", "ERROR"):
-                ci_state = conc; break
-            if conc == "SUCCESS" and ci_state == "NONE":
-                ci_state = "SUCCESS"
-            elif conc in ("PENDING", "EXPECTED") and ci_state == "NONE":
-                ci_state = "PENDING"
-        sha = (target.get("oid") or "")[:7]
-        date = (target.get("committedDate") or "")[:10]
-        rows.append((name, ci_state, sha, date))
-rows.sort()
-for n, s, c, d in rows:
-    print(f"{n}\t{s}\t{c}\t{d}")
-')"
+rows="$(python3 -B "$(dirname "$0")/ci_status.py" <<<"$raw")" || exit 2
 
 if [ -z "$rows" ]; then
     echo "no oxideav-* repos returned" >&2
@@ -142,7 +86,6 @@ ok=0
 pending=0
 none=0
 total=0
-shown=0
 
 while IFS=$'\t' read -r name state sha date; do
     total=$((total+1))
@@ -155,7 +98,6 @@ while IFS=$'\t' read -r name state sha date; do
     if [ $FAILING_ONLY -eq 1 ] && [ "$state" = "SUCCESS" ]; then
         continue
     fi
-    shown=$((shown+1))
     printf "  %s%-12s%s  %-30s  %s%s%s\n" "$colour" "$symbol" "$N" "$name" "$D" "$sha $date" "$N"
 done <<< "$rows"
 
