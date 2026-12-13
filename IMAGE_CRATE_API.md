@@ -89,7 +89,9 @@ ceiling.
 
 ### The image type
 
-```rust
+The following sketch omits argument types and method bodies.
+
+```text
 #[non_exhaustive]
 pub struct PngImage {           // same shape in every crate
     pub width: u32,
@@ -264,7 +266,9 @@ application registers formats itself, normally
 the registry, so it stays publishable (`oxideav-meta` resolves only in
 the umbrella).
 
-```rust
+This pseudocode sketches the intended API for the gateway.
+
+```text
 let mut ctx = oxideav_core::RuntimeContext::new();
 oxideav_meta::register_all(&mut ctx);                       // or register the few crates you want
 

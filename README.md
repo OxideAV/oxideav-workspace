@@ -44,6 +44,7 @@ The facade, registry and format crates each have their own Git history.
 | Work with images | [Image API and feature boundaries](IMAGE_CRATE_API.md) |
 | Play media or inspect a scene | [oxideplay](crates/oxideplay/README.md) |
 | Navigate the code | [Workspace layout and core types](guides/architecture.md) |
+| Check examples, links and format support | [Maintaining public documentation](guides/maintenance.md) |
 | Work with a licensed Windows codec | [VfW adapter and debugger](guides/windows-codecs.md) |
 
 Most image crates provide standalone pixel APIs with default features
@@ -72,6 +73,7 @@ from a complete set of clean checkouts and verify the pair of lockfiles.
 ./scripts/update-crates.sh --record
 cargo check --workspace --all-targets
 ./scripts/update-crates.sh --locked
+cargo clippy --locked --workspace --all-targets --no-deps --keep-going -- -D warnings
 cargo test --locked -p oxideav -p oxideav-meta -p oxideav-cli -p oxideplay -p oxideav-tests
 ```
 
@@ -79,16 +81,25 @@ Commit both lockfiles with the workspace integration changes. Run
 `git -C crates/oxideav-pipeline status`, for example, to inspect a
 sibling separately. The parent Git repository ignores these checkouts.
 
-For an independent media check, install FFmpeg with libx264 and libopus
-and make `ffprobe` available. Run
-`python3 scripts/check_media.py target/debug/oxideav`. The script generates
-its own temporary media and checks timing, output safety and codec options.
+Run `cargo test --locked -p oxideav-cli --test media_seek` to check seeking
+and packet timestamps on generated files. For independent comparisons,
+install FFmpeg 6 or newer with libx264 and libopus, and make
+`ffprobe` available. Build the CLI with `cargo build --locked -p oxideav-cli`,
+then run `python3 scripts/check_media.py target/debug/oxideav` to check
+timing, decoded pixels, surround channel order and output safety.
 
 The optional `docs/` checkout contains acquired specifications and
 fixtures. Cite editions and sections when referencing them. Most of this
 material cannot be redistributed. Keep it out of public commits and
 release archives. Public references have their own
 [opendocs repository](https://github.com/OxideAV/opendocs).
+
+Run `python3 scripts/check_corpus.py --strict` with the reference fixtures
+and FFmpeg installed. Use `-p oxideav-flac` to select one crate. Without
+`--strict`, the runner reports missing corpus directories as skips.
+Missing files in a staged directory and failed comparisons still fail the run.
+The full run currently fails the two EVC reference sets. See the
+[EVC conformance results](https://github.com/OxideAV/oxideav-evc#conformance-isoiec-23094-4).
 
 ## Workspace policy: clean-room, no external code
 

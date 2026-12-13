@@ -1,0 +1,36 @@
+name: Public documentation
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install the Markdown parser
+        run: python3 -m pip install 'markdown-it-py>=4,<5'
+      - name: Test documentation checks
+        run: python3 -B -m unittest discover -s scripts -p test_check_docs.py
+      - name: Check out the public sibling snapshot
+        run: ./scripts/update-crates.sh --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: documentation
+      - name: Check local links, Rust examples and the format tables
+        run: python3 -B scripts/check_docs.py
