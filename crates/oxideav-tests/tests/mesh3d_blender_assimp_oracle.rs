@@ -161,42 +161,45 @@ fn blender_convert_script() -> PathBuf {
         .join("blender_convert.py")
 }
 
-/// Spawn `blender --background --python <script> -- <in> <out>`.
-/// Panics on non-zero exit OR missing output file, dumping
-/// stdout/stderr in either case so silent operator failures are
-/// diagnosable from the CI log.
+/// Isolate tiny fixtures from user settings and avoid starting a full
+/// worker pool per test. Blender handles command-line options in order.
 fn blender_convert(input: &Path, output: &Path) {
-    let script = blender_convert_script();
-    let result = Command::new("blender")
-        .arg("--background")
-        .arg("--python")
-        .arg(&script)
-        .arg("--python-exit-code")
-        .arg("1")
+    use std::time::{Duration, Instant};
+
+    // Redirect both streams to a file so a full pipe cannot stall the
+    // subprocess while the parent checks its deadline.
+    let log_path = output.with_extension("blender.log");
+    let log = std::fs::File::create(&log_path).expect("create Blender log");
+    let mut child = Command::new("blender")
+        .args(["--background", "--factory-startup", "--threads", "1"])
+        .args(["--python-exit-code", "1", "--python"])
+        .arg(blender_convert_script())
         .arg("--")
         .arg(input)
         .arg(output)
-        .output()
+        .stdout(log.try_clone().expect("clone Blender log"))
+        .stderr(log)
+        .spawn()
         .expect("spawn blender");
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    if !result.status.success() {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait for Blender") {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().expect("reap stalled Blender process");
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    if !status.is_some_and(|s| s.success()) || !output.is_file() {
+        let result = status.map_or_else(|| "timed out".to_string(), |s| s.to_string());
         panic!(
-            "blender conversion exit {:?}\nin: {}\nout: {}\nstdout:\n{}\nstderr:\n{}",
-            result.status,
+            "Blender {result} converting {} to {}\n{}",
             input.display(),
             output.display(),
-            stdout,
-            stderr,
-        );
-    }
-    if !output.exists() {
-        panic!(
-            "blender exit 0 but did not produce {}\nin: {}\nstdout:\n{}\nstderr:\n{}",
-            output.display(),
-            input.display(),
-            stdout,
-            stderr,
+            std::fs::read_to_string(&log_path).unwrap_or_default()
         );
     }
 }
@@ -1259,46 +1262,15 @@ fn assimp_info_extents_consistent_with_ours() {
 
 // ─────────────────── external-tool helpers (Blender / assimp) ────────────
 
-/// Drive Blender via the existing `blender_convert.py` shim with a
-/// special "report" mode: when the *output* path ends in `.bbox.txt`,
-/// the script writes three "x y z" lines (min, max, dims) instead of
-/// converting. The script also accepts a regular conversion target,
-/// so we keep both behaviours behind the same entry point.
+/// A `.bbox.txt` destination selects the converter's bounds report.
 fn blender_report_extents(input: &Path) -> CanonicalExtents {
     let out = input.with_extension("bbox.txt");
-    let script = blender_convert_script();
-    let result = Command::new("blender")
-        .arg("--background")
-        .arg("--python")
-        .arg(&script)
-        .arg("--python-exit-code")
-        .arg("1")
-        .arg("--")
-        .arg(input)
-        .arg(&out)
-        .output()
-        .expect("spawn blender (bbox)");
-    if !result.status.success() {
-        panic!(
-            "blender bbox report exit {:?}\nin: {}\nstdout:\n{}\nstderr:\n{}",
-            result.status,
-            input.display(),
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr),
-        );
-    }
-    let text = std::fs::read_to_string(&out).unwrap_or_else(|e| {
-        panic!(
-            "blender bbox file missing: {} ({e})\nstdout:\n{}\nstderr:\n{}",
-            out.display(),
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr),
-        )
-    });
+    blender_convert(input, &out);
+    let text = std::fs::read_to_string(&out).expect("read Blender bounds");
     parse_bbox_dims_line(&text).unwrap_or_else(|| {
         panic!(
-            "blender bbox file did not include 'dims' line:\n{text}\n--- stdout:\n{}",
-            String::from_utf8_lossy(&result.stdout),
+            "Blender report missing dimensions for {}\n{text}",
+            input.display()
         )
     })
 }
