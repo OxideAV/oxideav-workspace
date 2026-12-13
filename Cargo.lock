@@ -2645,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-cinepak"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3850,7 +3850,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-vp8"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
