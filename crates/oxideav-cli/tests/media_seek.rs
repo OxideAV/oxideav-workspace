@@ -5,6 +5,7 @@
 mod common;
 
 use common::{ctx, oxideav, scratch_file};
+use oxideav::pipeline::{CodecPreferences, make_decoder_with};
 use oxideav_core::{Demuxer, Error, Frame, MediaType, Packet, RuntimeContext, TimeBase};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -158,6 +159,8 @@ fn make_wav() -> (PathBuf, Vec<u8>) {
 #[test]
 fn multichannel_seek_restores_the_correct_sample_in_all_six_channels() {
     let ctx = ctx();
+    // Match the --no-hwaccel policy used to create the fixtures.
+    let prefs = CodecPreferences::default().with_no_hardware(true);
     let (wav, samples) = make_wav();
     for (fmt, path) in [
         ("wav", wav.clone()),
@@ -187,10 +190,15 @@ fn multichannel_seek_restores_the_correct_sample_in_all_six_channels() {
             }
             let p = packet(&mut *d, 0).unwrap();
             assert_eq!(p.pts, Some(start), "{fmt} -> {target}");
-            let mut decoder = ctx.codecs.first_decoder(&stream.params).unwrap();
+            let mut decoder = make_decoder_with(&ctx.codecs, &stream.params, &prefs).unwrap();
             decoder.send_packet(&p).unwrap();
+            // Each seek is a fresh, one-packet decode. Release any
+            // buffered samples without reading past the target packet.
+            decoder.flush().unwrap();
             let frame = loop {
-                match decoder.receive_frame().unwrap() {
+                match decoder.receive_frame().unwrap_or_else(|e| {
+                    panic!("{fmt} failed to decode packet at {start} after seek to {target}: {e}")
+                }) {
                     Frame::Audio(a) => break a,
                     Frame::StreamParams(_) => continue,
                     f => panic!("{fmt} unexpected frame {f:?}"),
