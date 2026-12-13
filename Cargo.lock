@@ -2482,7 +2482,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "log",
  "oxideav-core",
@@ -2493,14 +2493,14 @@ dependencies = [
 
 [[package]]
 name = "oxideav-aac"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "oxideav-core",
 ]
 
 [[package]]
 name = "oxideav-aacs"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aes 0.9.4",
  "oxideav-aacs",
@@ -2510,21 +2510,21 @@ dependencies = [
 
 [[package]]
 name = "oxideav-ac3"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "oxideav-core",
 ]
 
 [[package]]
 name = "oxideav-ac4"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "oxideav-core",
 ]
 
 [[package]]
 name = "oxideav-adpcm"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-ape"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "oxideav-core",
 ]
@@ -2554,7 +2554,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-ass"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2566,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-audio-filter"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-avi"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-avif"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "oxideav-av1",
  "oxideav-core",
@@ -2614,11 +2614,11 @@ dependencies = [
 
 [[package]]
 name = "oxideav-bitstream"
-version = "0.0.4"
+version = "0.0.5"
 
 [[package]]
 name = "oxideav-bluray"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "dlsym",
  "libc",
@@ -2629,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-bmp"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-celt"
-version = "0.1.16"
+version = "0.2.0"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2713,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-cook"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "oxideav-core",
 ]
@@ -2746,14 +2746,14 @@ dependencies = [
 
 [[package]]
 name = "oxideav-dts"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "oxideav-core",
 ]
 
 [[package]]
 name = "oxideav-dvd"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "oxideav-core",
  "oxideav-mkv",
@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-farbfeld"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2793,7 +2793,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-ffv1"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2817,7 +2817,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-g711"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2825,14 +2825,14 @@ dependencies = [
 
 [[package]]
 name = "oxideav-g722"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "oxideav-core",
 ]
 
 [[package]]
 name = "oxideav-g7231"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2847,14 +2847,14 @@ dependencies = [
 
 [[package]]
 name = "oxideav-g729"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "oxideav-core",
 ]
 
 [[package]]
 name = "oxideav-generator"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-gif"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2885,14 +2885,14 @@ dependencies = [
 
 [[package]]
 name = "oxideav-gsm"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "oxideav-core",
 ]
 
 [[package]]
 name = "oxideav-h261"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2901,14 +2901,14 @@ dependencies = [
 
 [[package]]
 name = "oxideav-h263"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "oxideav-core",
 ]
 
 [[package]]
 name = "oxideav-h264"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "criterion 0.8.2",
  "oxideav-core",
@@ -2917,7 +2917,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-h265"
-version = "0.0.19"
+version = "0.0.20"
 dependencies = [
  "oxideav-core",
 ]
@@ -2961,7 +2961,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-huffyuv"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-avi",
@@ -3423,7 +3423,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-pdf"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "aes 0.8.4",
  "aes-kw",
@@ -3625,7 +3625,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-sub-image"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
