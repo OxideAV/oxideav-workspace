@@ -2737,7 +2737,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-dirac"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3312,7 +3312,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-mpeg12video"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "oxideav-core",
 ]
@@ -3514,7 +3514,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-render"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3742,7 +3742,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-tiff"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "compcol 0.8.3",
  "criterion 0.5.1",
@@ -3835,7 +3835,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-vorbis"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "oxideav-core",
  "oxideav-ogg",
