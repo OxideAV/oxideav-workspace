@@ -283,9 +283,7 @@ jobs:
 
       # Blender's glTF importer needs NumPy, packaged separately on Ubuntu.
       - name: Install Blender + assimp
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y blender assimp-utils python3-numpy
+        run: ./scripts/install-ubuntu-packages.sh blender assimp-utils python3-numpy
 
       # Tests can skip absent oracles locally. Require both probes in CI.
       - name: Verify oracles are callable

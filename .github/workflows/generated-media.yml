@@ -28,8 +28,7 @@ jobs:
           key: generated-media
       - name: Install independent media readers and encoders
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y ffmpeg
+          ./scripts/install-ubuntu-packages.sh --no-install-recommends ffmpeg
           ffmpeg -version
           ffprobe -version
       - name: Build the CLI and exercise random access
