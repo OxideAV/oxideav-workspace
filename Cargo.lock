@@ -2705,7 +2705,6 @@ dependencies = [
  "oxideav-svg",
  "oxideav-tiff",
  "oxideav-webp",
- "same-file",
  "serde_json",
  "tempfile",
 ]
