@@ -75,6 +75,10 @@ jobs:
       - name: Build (workspace, compile-only)
         run: cargo build --locked --workspace --all-targets --verbose
 
+      - name: Run the converter and player on generated media
+        shell: bash
+        run: python3 scripts/release_binaries.py --smoke-only
+
       - name: Test workspace integration and codec registration
         run: cargo test --locked -p oxideav -p oxideav-meta -p oxideav-cli -p oxideplay -p oxideav-tests --verbose
 

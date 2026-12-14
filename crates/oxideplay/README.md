@@ -1,18 +1,19 @@
 # oxideplay
 
-Reference media player for the [oxideav](https://github.com/OxideAV/oxideav-workspace)
-framework. Uses the library's pure-Rust demuxers + decoders and hands decoded
-frames to SDL2 for audio output and (optionally) video display.
+The [OxideAV player](https://github.com/OxideAV/oxideav-workspace/releases)
+decodes media with the same registry as the converter. Run `oxideplay --vo help`
+and `oxideplay --ao help` to see which outputs your binary includes.
 
-## Build requirement: SDL2
+The desktop build defaults to winit/wgpu video and native system audio.
+It can load SDL2 at runtime as an alternative for either output. Building
+with `cargo build --locked -p oxideplay` needs no SDL2 development package.
 
-Unlike the rest of the workspace, this binary crate links against SDL2 via
-`rust-sdl2` + `sdl2-sys` (C). Install SDL2 first:
-
-- **Gentoo**: `sudo emerge media-libs/libsdl2`
-- **Debian / Ubuntu**: `sudo apt install libsdl2-dev`
-- **Fedora**: `sudo dnf install SDL2-devel`
-- **macOS (Homebrew)**: `brew install sdl2`
+On Linux the separate static fullrust build draws true-color video in
+the terminal and sends stereo PCM directly to the OSS device `/dev/dsp`.
+Use `--ao none` on machines without OSS, or choose the desktop build
+for regular system audio. Set `COLUMNS` and `LINES` to adjust the terminal
+image size. Ctrl+C stops playback. Interactive controls and the graphical
+overlay belong to the desktop build.
 
 ## Usage
 
@@ -44,18 +45,19 @@ Decoders run on every logical CPU but one (that core stays with the
 window / audio output); `--threads N` sets the budget explicitly
 (`1` = serial).
 
-Keybinds (same in window and TUI):
+### Desktop keyboard controls
 
-| Key | Action |
-| --- | --- |
-| `q`, `Esc` | Quit |
-| `space` | Pause / resume |
-| `←` / `→` | Seek ±5 s |
-| `shift+←` / `shift+→` | Seek ±30 s |
-| `↑` / `↓` | Volume ±5 % |
+| Key | winit window or terminal | SDL2 window |
+| --- | --- | --- |
+| `q`, `Esc` | Quit | Quit |
+| `space` | Pause or resume | Pause or resume |
+| `←` / `→` | Seek 10 seconds | Seek 5 seconds, or 30 with Shift |
+| `↓` / `↑` | Seek 1 minute | Adjust volume by 5% |
+| `PgDn` / `PgUp` | Seek 10 minutes | — |
+| `/` / `*` | Adjust volume by 5% | — |
 
-When stdout is a TTY, a one-line status bar is shown. When it's piped,
-a simple progress message is emitted to stderr every ~1 s instead.
+An interactive terminal shows a one-line status bar. When stdout is
+piped, the player sends periodic progress messages to stderr.
 
 ## Atomic seek anchoring
 

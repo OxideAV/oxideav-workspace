@@ -76,7 +76,7 @@ def smoke(cli, player, work, fullrust, tag):
     print("PNG round trip and WAV playback passed")
 
 
-def main(label, targets):
+def package(label, targets):
     tag = os.getenv("RELEASE_TAG", "")
     require(not tag or re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag), "Invalid release tag")
     version = tag or "preview-" + os.environ["GITHUB_SHA"][:12]
@@ -114,4 +114,11 @@ def main(label, targets):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    if sys.argv[1:] == ["--smoke-only"]:
+        directory = Path(os.getenv("CARGO_TARGET_DIR", "target")).resolve() / "debug"
+        extension = ".exe" if os.name == "nt" else ""
+        with tempfile.TemporaryDirectory() as tmp:
+            smoke(directory / ("oxideav" + extension), directory / ("oxideplay" + extension),
+                  Path(tmp), fullrust=False, tag="")
+    else:
+        package(*sys.argv[1:])

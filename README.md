@@ -7,18 +7,42 @@ Use the `oxideav` command for file conversions or embed individual codecs in a
 Rust application. The software codecs are written in Rust. Optional backends
 use the operating system’s hardware acceleration APIs.
 
+## Download the converter and player
+
+[Workspace releases](https://github.com/OxideAV/oxideav-workspace/releases)
+bundle `oxideav` and `oxideplay` together. Extract the archive for your
+machine, then run `oxideav convert photo.png photo.jpg` or `oxideplay song.flac`.
+Older releases have fewer targets. The current release workflow builds these packages.
+
+| Archive suffix | Use it for |
+| --- | --- |
+| `linux-x86_64-fullrust`, `linux-arm64-fullrust` | Static Linux binaries with no shared libraries, terminal video and OSS audio |
+| `linux-x86_64` | Linux desktop with windowed video, system audio and optional hardware acceleration |
+| `windows-x86_64`, `windows-arm64` | Native Windows on AMD64 or ARM64 |
+| `macos-universal` | A single download for Intel and Apple silicon |
+
+The fullrust builds use software codecs and omit HTTP, Blu-ray and
+desktop drivers. For silent terminal playback use
+`oxideplay --vo ansi --ao none movie.mp4`. Sound requires an OSS
+`/dev/dsp` device. For a headless decoding check, run
+`oxideplay --vo hash --ao hash movie.mp4`.
+
+To preview the packages, run [Release](https://github.com/OxideAV/oxideav-workspace/actions/workflows/release.yml)
+with the tag field blank and download the artifacts from that run. See
+[the release procedure](guides/maintenance.md#workspace-binaries) for publishing.
+
 ## Build and try the CLI
 
 Install Git, Bash, Python 3.9 or newer and a Rust toolchain with Cargo
 (Rust 1.95 or newer). Run these commands in Bash, including Git Bash on
 Windows. The checkout script fetches the public sibling crates. Cargo then
-builds the CLI with its default codec registry.
+builds the CLI and desktop player with their default codec registry.
 
 ```sh
 git clone https://github.com/OxideAV/oxideav-workspace.git
 cd oxideav-workspace
 ./scripts/update-crates.sh --locked
-cargo build --locked -p oxideav-cli
+cargo build --locked -p oxideav-cli -p oxideplay
 ./target/debug/oxideav --no-hwaccel convert xc:red -resize '64x48!' input.png
 ./target/debug/oxideav probe input.png
 ```

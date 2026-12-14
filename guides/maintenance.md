@@ -88,3 +88,30 @@ registry IDs with `cargo run --locked -p oxideav-cli -- --no-hwaccel list`.
 
 When changing a sibling README, commit and push that repository's files
 before refreshing the workspace snapshot.
+
+## Workspace binaries
+
+The [release workflow](../.github/workflows/release.yml) packages the
+two executables from the same snapshot. Sibling crates publish independently
+through release-plz. Library tags do not trigger workspace releases.
+
+1. Update `workspace.package.version` in the root `Cargo.toml`, refresh
+   `Cargo.lock`, and commit the version and intended sibling pins.
+2. Push the commit and preview it with `gh workflow run release.yml --ref master`.
+   Download a finished run with `gh run download RUN_ID`. Each archive
+   contains both programs, the README and the license.
+3. After verifying the preview, push a matching `vX.Y.Z` tag on that commit.
+   All packages must pass before the workflow uploads the archives and
+   `SHA256SUMS`. Check the downloaded files with `sha256sum -c SHA256SUMS`.
+4. To repeat a publication, rerun the tagged workflow or supply the existing
+   tag in the Release workflow. This replaces assets with matching names.
+   Use the original workflow for tags that predate the packaging scripts.
+
+Desktop builds use the locked `dist` profile. The fullrust jobs run in a
+pinned Linux toolchain image. In each temporary checkout they switch only
+`getrandom` 0.2.17 to the image's same-version fork before the locked
+build. Review that patch when changing the image or dependency version.
+The smoke tests run both programs, check a lossless image round trip and
+decode a generated WAV. Linux ARM64 runs under QEMU. Both Windows builds
+run natively. The macOS job checks both slices and applies an ad hoc
+signature. It does not notarize the binaries.
