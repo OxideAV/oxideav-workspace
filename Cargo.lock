@@ -2653,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-cli"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "clap",
  "log",
@@ -3666,7 +3666,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-tests"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "oxideav",
  "oxideav-aac",
@@ -3928,7 +3928,7 @@ dependencies = [
 
 [[package]]
 name = "oxideplay"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "bytemuck",
  "clap",
