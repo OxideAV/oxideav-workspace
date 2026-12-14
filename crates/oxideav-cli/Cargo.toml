@@ -37,8 +37,6 @@ oxideav = { workspace = true }
 # (it's exposed there too, but the explicit edge is clearer when we're
 # rendering engine probe output, not just running a pipeline).
 oxideav-core = { workspace = true }
-# The CLI uses oxideav_meta::register_all with the default presets.
-oxideav-meta = { workspace = true }
 oxideav-source = { workspace = true }
 oxideav-rtmp = { workspace = true, optional = true }
 oxideav-cli-convert = { workspace = true, optional = true }
@@ -73,3 +71,13 @@ oxideav-basic = { workspace = true }
 # sample-exact against the library decode pushed through the same
 # pixel-format step the pipeline runs.
 oxideav-pixfmt = { workspace = true }
+
+[target.'cfg(not(target_os = "fullrust"))'.dependencies]
+oxideav-meta = { workspace = true }
+
+# Fullrust has no dynamic loader or system TLS provider. Keep the software
+# codecs and local sources without the Blu-ray and HTTP drivers.
+[target.'cfg(target_os = "fullrust")'.dependencies]
+oxideav-meta = { path = "../oxideav-meta", default-features = false, features = [
+    "audio", "video", "image", "assets", "subtitles", "3d", "source", "generator", "dvd",
+] }

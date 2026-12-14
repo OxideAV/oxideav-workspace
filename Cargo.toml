@@ -176,6 +176,13 @@ log = "0.4"
 lto = "thin"
 codegen-units = 1
 
+# Bound peak memory when linking both large binaries on hosted runners.
+[profile.dist]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+strip = "debuginfo"
+
 # Redirect every oxideav-* crates.io dep to the matching `crates/<name>/`
 # workspace member. Individual crate Cargo.tomls depend on each other via
 # plain `"0.0"` version strings (not `workspace = true`) because each lives

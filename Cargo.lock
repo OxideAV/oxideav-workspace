@@ -2674,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-cli-convert"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "indexmap",
  "oxideav-avif",
@@ -3454,7 +3454,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-pipeline"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "criterion 0.5.1",
  "indexmap",

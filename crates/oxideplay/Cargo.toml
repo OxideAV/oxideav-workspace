@@ -61,16 +61,10 @@ viewer-gpu = ["winit", "dep:oxideav-render-vulkan"]
 # Thin facade — `oxideav` is no longer an aggregator. It just walks the
 # linkme distributed slice that `oxideav-meta` populates on link.
 oxideav = { workspace = true }
-# Pulls in every codec / container / filter / source crate so they
-# self-register into `oxideav_core::REGISTRARS`. Replaces the historical
-# umbrella feature flags entirely.
-oxideav-meta = { workspace = true }
 oxideav-core = { workspace = true }
 oxideav-source = { workspace = true }
 oxideav-pixfmt = { workspace = true }
 clap = { workspace = true }
-crossterm = "0.29"
-dlsym = "0.0.2"
 serde_json = "1"
 # 3D model viewer: typed scene model + the software renderers. Both are
 # already in the tree through oxideav-meta's `3d` preset; named here so
@@ -94,3 +88,18 @@ oxideav-render-vulkan = { workspace = true, optional = true }
 egui = { version = "0.34", optional = true, default-features = false }
 egui-wgpu = { version = "0.34", optional = true, default-features = false, features = ["winit"] }
 egui-winit = { version = "0.34", optional = true, default-features = false, features = ["links"] }
+
+[target.'cfg(not(target_os = "fullrust"))'.dependencies]
+oxideav-meta = { workspace = true }
+crossterm = "0.29"
+dlsym = "0.0.2"
+
+# Fullrust has no dynamic loader or system TLS provider. Keep the software
+# codecs and local sources without the Blu-ray and HTTP drivers.
+[target.'cfg(target_os = "fullrust")'.dependencies]
+oxideav-meta = { path = "../oxideav-meta", default-features = false, features = [
+    "audio", "video", "image", "assets", "subtitles", "3d", "source", "generator", "dvd",
+] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("fullrust"))'] }

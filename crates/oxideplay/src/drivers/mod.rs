@@ -12,6 +12,8 @@ pub mod audio_convert;
 #[cfg_attr(not(feature = "sysaudio"), allow(dead_code))]
 pub mod audio_routing;
 pub mod engine;
+#[cfg(target_os = "fullrust")]
+pub mod fullrust;
 pub mod hash_engines;
 #[cfg_attr(not(feature = "sysaudio"), allow(dead_code))]
 pub mod headphones_macos;

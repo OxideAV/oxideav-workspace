@@ -32,6 +32,8 @@ use oxideav_core::{CodecParameters, Error, Frame, MediaType, Result, StreamInfo,
 
 use crate::driver::{OutputDriver, OverlayState, PlayerEvent, SeekDir};
 use crate::media_controls::{MediaCommand, MediaControls, PlaybackState, TrackInfo};
+use crate::timings;
+#[cfg(not(target_os = "fullrust"))]
 use crate::tui;
 
 /// Soft cap on the number of decoded video frames buffered in the
@@ -143,6 +145,7 @@ pub struct PlayerEngine {
     executor_done: bool,
 
     // ── UI ──────────────────────────────────────────────
+    #[cfg(not(target_os = "fullrust"))]
     tui_guard: Option<tui::TuiGuard>,
     last_status: Instant,
     duration: Option<Duration>,
@@ -180,7 +183,7 @@ impl PlayerEngine {
         frames_rx: Receiver<EngineMsg>,
         streams: &[StreamInfo],
         duration: Option<Duration>,
-        tui_guard: Option<tui::TuiGuard>,
+        #[cfg(not(target_os = "fullrust"))] tui_guard: Option<tui::TuiGuard>,
         media_controls: Box<dyn MediaControls>,
         track_info: TrackInfo,
     ) -> Self {
@@ -241,6 +244,7 @@ impl PlayerEngine {
             seek_gen_counter: 0,
             seek_supported: true,
             executor_done: false,
+            #[cfg(not(target_os = "fullrust"))]
             tui_guard,
             last_status: Instant::now(),
             duration,
@@ -327,6 +331,7 @@ impl PlayerEngine {
             // 1. Gather events (driver + tui + OS Now Playing).
             let mut events = self.driver.poll_events();
             prof.record(ProfSection::PollEvents, t0.elapsed());
+            #[cfg(not(target_os = "fullrust"))]
             if self.tui_guard.is_some() {
                 events.extend(tui::poll_events(Duration::ZERO));
             }
@@ -928,33 +933,13 @@ impl PlayerEngine {
     fn draw_status(&mut self, status_interval: Duration) {
         let now = Instant::now();
         let snap = self.timings();
-        let drift_str = tui::format_drift(self.position(), &snap);
-        if now.duration_since(self.last_status) >= status_interval {
-            if self.tui_guard.is_some() {
-                let _ = tui::draw_status(
-                    self.position(),
-                    self.duration,
-                    self.paused,
-                    self.volume,
-                    self.seek_supported,
-                    Some(&drift_str),
-                );
-            } else {
-                let dur = self
-                    .duration
-                    .map(tui::format_duration)
-                    .unwrap_or_else(|| "?".into());
-                eprintln!(
-                    "oxideplay: {} / {}  vol {:>3}%  {}{}",
-                    tui::format_duration(self.position()),
-                    dur,
-                    (self.volume * 100.0).round() as i32,
-                    drift_str,
-                    if self.paused { "  [paused]" } else { "" },
-                );
-            }
+        let drift_str = timings::format_drift(self.position(), &snap);
+        let due = now.duration_since(self.last_status) >= status_interval;
+        if due {
             self.last_status = now;
-        } else if self.tui_guard.is_some() {
+        }
+        #[cfg(not(target_os = "fullrust"))]
+        if self.tui_guard.is_some() {
             let _ = tui::draw_status(
                 self.position(),
                 self.duration,
@@ -963,10 +948,25 @@ impl PlayerEngine {
                 self.seek_supported,
                 Some(&drift_str),
             );
+            return;
+        }
+        if due {
+            let dur = self
+                .duration
+                .map(timings::format_duration)
+                .unwrap_or_else(|| "?".into());
+            eprintln!(
+                "oxideplay: {} / {}  vol {:>3}%  {}{}",
+                timings::format_duration(self.position()),
+                dur,
+                (self.volume * 100.0).round() as i32,
+                drift_str,
+                if self.paused { "  [paused]" } else { "" },
+            );
         }
     }
 
-    fn timings(&self) -> tui::PlayerTimings {
+    fn timings(&self) -> timings::PlayerTimings {
         fn to_dur(pts: Option<i64>, s: Option<&StreamInfo>) -> Option<Duration> {
             let (p, s) = (pts?, s?);
             let secs = s.time_base.seconds_of(p);
@@ -976,7 +976,7 @@ impl PlayerEngine {
                 None
             }
         }
-        tui::PlayerTimings {
+        timings::PlayerTimings {
             audio: if self.last_audio_end > Duration::ZERO {
                 Some(self.last_audio_end)
             } else {
