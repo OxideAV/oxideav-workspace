@@ -1,20 +1,7 @@
 name: Release
 
-# Builds the `oxideav` CLI + `oxideplay` binaries for Linux x86_64,
-# macOS (universal), and Windows x86_64, then attaches them to the
-# matching GitHub Release.
-#
-# To cut a release: bump `[workspace.package].version` in Cargo.toml,
-# commit, then `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag push
-# triggers this workflow and the binaries land on the GitHub Release
-# page. Use `workflow_dispatch` with the `tag` input to rebuild for an
-# existing tag (e.g. if a previous run failed mid-build).
-#
-# Library crates (oxideav-core, every codec/container, the aggregator,
-# …) are released independently by their own sibling repos' release-plz
-# workflows on crates.io. The workspace itself doesn't publish to
-# crates.io — `oxideav-cli` and `oxideplay` are binaries, not libs.
-
+# A version tag publishes both binaries together after *all* smoke tests pass.
+# Run manually with no tag for downloadable, unpublished preview artifacts.
 on:
   push:
     tags:
@@ -23,134 +10,121 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to build binaries for (e.g. v0.1.0)'
-        required: true
+        description: 'Existing version tag to publish again, or leave blank for a preview'
+        required: false
         type: string
 
-env:
-  CARGO_TERM_COLOR: always
-  # On tag-push this is the tag (e.g. "v0.1.0"); on workflow_dispatch it's
-  # the tag the user typed into the "tag" input.
-  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-
 permissions:
-  contents: write
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag || '' }}
+  # Fullrust 1.100, Linux amd64 image (also includes the ARM64 target and QEMU).
+  FULLRUST_IMAGE: ghcr.io/karpeleslab/fullrust@sha256:773cc48bd82c5557012d1b087b810afef3045a17a11d9f01a630f49e358990ef
 
 jobs:
   build:
-    name: Build (${{ matrix.label }})
+    name: Build and test (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
+            label: linux-x86_64-fullrust
+            targets: x86_64-unknown-linux-fullrust
+          - os: ubuntu-24.04
+            label: linux-arm64-fullrust
+            targets: aarch64-unknown-linux-fullrust
+          - os: ubuntu-24.04
             label: linux-x86_64
-            rust_targets: x86_64-unknown-linux-gnu
-            archive: tar.gz
+            targets: x86_64-unknown-linux-gnu
           - os: macos-latest
             label: macos-universal
-            rust_targets: x86_64-apple-darwin,aarch64-apple-darwin
-            archive: tar.gz
+            targets: x86_64-apple-darwin,aarch64-apple-darwin
           - os: windows-latest
             label: windows-x86_64
-            rust_targets: x86_64-pc-windows-msvc
-            archive: zip
+            targets: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            label: windows-arm64
+            targets: aarch64-pc-windows-msvc
+    env:
+      TARGETS: ${{ matrix.targets }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
 
-      # oxideplay loads SDL2 at runtime via the dlsym crate, so the release
-      # build does NOT need SDL2 installed. Users who don't have a
-      # system SDL2 see a "library not found" message at play time
-      # instead of a broken binary at startup.
-
-      - name: Install Rust toolchain (targets ${{ matrix.rust_targets }})
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_targets }}
-
-      # Every per-format codec / container / aggregator crate lives in
-      # its own OxideAV/oxideav-* repo. The workspace's `crates/*` glob
-      # needs every member's Cargo.toml on disk for `cargo build` to
-      # load the workspace, so clone the siblings before building.
       - name: Check out the public sibling snapshot
         shell: bash
         run: ./scripts/update-crates.sh --locked
 
-      - name: Cargo cache
-        uses: Swatinem/rust-cache@v2
+      - name: Install desktop Rust targets
+        if: "!endsWith(matrix.label, '-fullrust')"
+        uses: dtolnay/rust-toolchain@stable
         with:
-          key: release-${{ matrix.label }}
+          targets: ${{ matrix.targets }}
 
-      - name: Build release binaries (Linux)
-        if: matrix.label == 'linux-x86_64'
-        run: |
-          cargo build --locked --release --target x86_64-unknown-linux-gnu -p oxideav-cli
-          cargo build --locked --release --target x86_64-unknown-linux-gnu -p oxideplay
-
-      - name: Build release binaries (macOS, both arches)
-        if: matrix.label == 'macos-universal'
-        run: |
-          cargo build --locked --release --target x86_64-apple-darwin -p oxideav-cli
-          cargo build --locked --release --target x86_64-apple-darwin -p oxideplay
-          cargo build --locked --release --target aarch64-apple-darwin -p oxideav-cli
-          cargo build --locked --release --target aarch64-apple-darwin -p oxideplay
-
-      - name: Build release binaries (Windows)
-        if: matrix.label == 'windows-x86_64'
-        run: |
-          cargo build --locked --release --target x86_64-pc-windows-msvc -p oxideav-cli
-          cargo build --locked --release --target x86_64-pc-windows-msvc -p oxideplay
-
-      - name: Stage release artifact (Linux)
-        if: matrix.label == 'linux-x86_64'
+      - name: Build desktop binaries
+        if: "!endsWith(matrix.label, '-fullrust')"
         shell: bash
         run: |
-          set -eu
-          stage="oxideav-${RELEASE_TAG}-${{ matrix.label }}"
-          mkdir -p "dist/${stage}"
-          cp "target/x86_64-unknown-linux-gnu/release/oxideav" "dist/${stage}/"
-          cp "target/x86_64-unknown-linux-gnu/release/oxideplay" "dist/${stage}/"
-          cp README.md LICENSE "dist/${stage}/"
-          tar -C dist -czf "dist/${stage}.tar.gz" "${stage}"
-
-      - name: Stage release artifact (macOS, lipo'd universal)
-        if: matrix.label == 'macos-universal'
-        shell: bash
-        run: |
-          set -eu
-          stage="oxideav-${RELEASE_TAG}-${{ matrix.label }}"
-          mkdir -p "dist/${stage}"
-          for bin in oxideav oxideplay; do
-            lipo -create \
-              "target/x86_64-apple-darwin/release/${bin}" \
-              "target/aarch64-apple-darwin/release/${bin}" \
-              -output "dist/${stage}/${bin}"
-            # Sanity: make sure the result is actually a fat binary.
-            file "dist/${stage}/${bin}"
-            lipo -info "dist/${stage}/${bin}"
+          IFS=, read -ra targets <<< "$TARGETS"
+          for target in "${targets[@]}"; do
+            cargo build --profile dist --locked --target "$target" -p oxideav-cli -p oxideplay
           done
-          cp README.md LICENSE "dist/${stage}/"
-          tar -C dist -czf "dist/${stage}.tar.gz" "${stage}"
 
-      - name: Stage release artifact (Windows)
-        if: matrix.label == 'windows-x86_64'
-        shell: pwsh
+      - name: Build static Linux binaries
+        if: endsWith(matrix.label, '-fullrust')
+        shell: bash
         run: |
-          $stage = "oxideav-$env:RELEASE_TAG-${{ matrix.label }}"
-          New-Item -ItemType Directory -Force -Path "dist\$stage" | Out-Null
-          Copy-Item "target\x86_64-pc-windows-msvc\release\oxideav.exe" "dist\$stage\"
-          Copy-Item "target\x86_64-pc-windows-msvc\release\oxideplay.exe" "dist\$stage\"
-          Copy-Item README.md "dist\$stage\"
-          Copy-Item LICENSE "dist\$stage\"
-          Compress-Archive -Path "dist\$stage" -DestinationPath "dist\$stage.zip"
+          # Apply only the image's getrandom 0.2.17 patch to this checkout.
+          python3 scripts/fullrust-lock.py
+          docker run --rm -v "$PWD:/src" -w /src \
+            -e FULLRUST_NO_ECOSYSTEM=1 -e CARGO_BUILD_TARGET="$TARGETS" \
+            "$FULLRUST_IMAGE" build --locked --profile dist \
+              --config 'patch.crates-io.getrandom.path="/opt/fullrust/ecosystem/crates/getrandom"' \
+              --no-default-features -p oxideav-cli -p oxideplay \
+              --features oxideav-cli/convert,oxideav-cli/rtmp
+          if [[ $TARGETS == aarch64-* ]]; then
+            docker run --rm "$FULLRUST_IMAGE" cat /opt/fullrust/qemu/qemu-aarch64 > "$RUNNER_TEMP/qemu-aarch64"
+            chmod +x "$RUNNER_TEMP/qemu-aarch64"
+            echo "RUNNER_QEMU=$RUNNER_TEMP/qemu-aarch64" >> "$GITHUB_ENV"
+          fi
 
-      - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Verify architectures, convert an image, play audio and package both programs
+        shell: bash
+        run: python3 scripts/release_binaries.py "${{ matrix.label }}" "$TARGETS"
+
+      - uses: actions/upload-artifact@v7
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          files: dist/oxideav-${{ env.RELEASE_TAG }}-${{ matrix.label }}.${{ matrix.archive }}
-          fail_on_unmatched_files: true
-          generate_release_notes: true
+          name: oxideav-${{ matrix.label }}
+          path: dist/oxideav-*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' || inputs.tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: oxideav-*
+          merge-multiple: true
+          path: dist
+      - name: Publish the complete set and checksums
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum oxideav-* > SHA256SUMS
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" oxideav-* SHA256SUMS --clobber
+          else
+            gh release create "$RELEASE_TAG" oxideav-* SHA256SUMS --verify-tag --generate-notes
+          fi
