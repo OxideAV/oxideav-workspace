@@ -622,8 +622,15 @@ mod tests {
             assert!(p.samples > last, "samples grow: {last} → {}", p.samples);
             assert!(f.image.is_ok());
             last = p.samples;
+            // An optimized build can converge before the third publication.
+            // A finished pass will never send another frame.
+            if last == PT_TARGET_SPP {
+                break;
+            }
         }
-        assert!(w.busy(), "still refining toward {PT_TARGET_SPP}");
+        if last < PT_TARGET_SPP {
+            assert!(w.busy(), "still refining toward {PT_TARGET_SPP}");
+        }
 
         // Exposure change preempts but keeps the accumulation.
         st.handle(InputEvent::Key(Key::Char(']')));
@@ -631,12 +638,15 @@ mod tests {
         let f = frame_of(&mut w, 2);
         let p = f.progress.unwrap();
         assert!(!p.reset, "exposure must not reset");
-        assert!(
-            p.samples > last,
-            "kept accumulating: {last} → {}",
-            p.samples
-        );
-        let before_move = p.samples;
+        if last == PT_TARGET_SPP {
+            assert_eq!(p.samples, last, "exposure keeps a converged image");
+        } else {
+            assert!(
+                p.samples > last,
+                "kept accumulating: {last} → {}",
+                p.samples
+            );
+        }
 
         // Camera change restarts from scratch.
         st.handle(InputEvent::MouseDown {
@@ -649,7 +659,9 @@ mod tests {
         let f = frame_of(&mut w, 3);
         let p = f.progress.unwrap();
         assert!(p.reset, "camera change resets");
-        assert!(p.samples < before_move, "restarted: {} spp", p.samples);
+        // A fresh batch may finish more samples than the previous one.
+        // The session test above checks the zero count at reset directly.
+        assert!((1..=PT_TARGET_SPP).contains(&p.samples));
 
         // A non-progressive preview pass is one sample and completes.
         w.submit(4, Pass::new(2, 1), PATHTRACE, st.render_options(20, 15, 1));

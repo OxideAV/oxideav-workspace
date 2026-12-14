@@ -161,3 +161,37 @@ impl AudioEngine for Oss {
         self.volume = volume.clamp(0.0, 1.0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+
+    #[test]
+    fn oss_writes_scaled_stereo_pcm_and_counts_frames_without_a_device() {
+        let (mut capture, sink) = io::pipe().unwrap();
+        let mut audio = Oss {
+            device: File::from(OwnedFd::from(sink)),
+            rate: 8000,
+            source_rate: 8000,
+            channels: 1,
+            format: SampleFormat::S16,
+            frames: 0,
+            volume: 1.0,
+        };
+        audio.set_volume(0.5);
+        audio
+            .queue(&AudioFrame {
+                samples: 2,
+                pts: None,
+                data: vec![vec![0x00, 0x40, 0x00, 0x80]],
+            })
+            .unwrap();
+        assert_eq!(audio.master_clock_pos(), Duration::from_micros(250));
+        drop(audio);
+        let mut pcm = Vec::new();
+        capture.read_to_end(&mut pcm).unwrap();
+        assert_eq!(pcm, [0, 0x20, 0, 0x20, 0, 0xc0, 0, 0xc0]);
+    }
+}

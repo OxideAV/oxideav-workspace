@@ -114,6 +114,7 @@ fn play(name: &str, kind: &str) -> Vec<Ev> {
         rx,
         &streams,
         None,
+        #[cfg(not(target_os = "fullrust"))]
         None,
         Box::new(NoopMediaControls),
         TrackInfo::default(),
