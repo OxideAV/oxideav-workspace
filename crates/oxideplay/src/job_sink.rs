@@ -64,8 +64,12 @@ impl JobSink for ChannelSink {
     }
 
     fn write_frame(&mut self, kind: MediaType, frame: &Frame) -> Result<()> {
+        self.write_frame_owned(kind, frame.clone())
+    }
+
+    fn write_frame_owned(&mut self, kind: MediaType, frame: Frame) -> Result<()> {
         if self.debug {
-            match frame {
+            match &frame {
                 Frame::Audio(af) => {
                     self.seen_audio += 1;
                     if self.seen_audio <= 5 || self.seen_audio.is_multiple_of(50) {
@@ -90,10 +94,7 @@ impl JobSink for ChannelSink {
             }
         }
         self.tx
-            .send(EngineMsg::Frame {
-                kind,
-                frame: frame.clone(),
-            })
+            .send(EngineMsg::Frame { kind, frame })
             .map_err(|_| Error::other("oxideplay: engine receiver dropped"))
     }
 
