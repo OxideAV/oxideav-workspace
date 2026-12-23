@@ -379,6 +379,7 @@ fn minute() -> Script {
     Script {
         video: Some((0, 1500)),
         gop: 250,
+        video_first: true,
         audio: vec![(0, 60_000)],
         ..Default::default()
     }
@@ -688,6 +689,10 @@ fn a_file_cut_short_is_an_error() {
     let error = d.error.as_deref().expect("an error");
     assert!(error.contains("could not be read past"), "{error}");
     assert!(error.contains("the file is cut short"), "{error}");
+    // Everything up to there has been played.
+    assert!(error.contains("00:01.00"), "{error}");
+    assert_eq!(d.picture(), 960);
+    assert_heard(&d, &[(Some(0), 1_000)], 2);
 }
 
 #[test]
@@ -706,4 +711,50 @@ fn a_track_nothing_can_be_decoded_of_is_an_error() {
     // A few bad packets are not worth more than a word.
     let d = play_script("glitch", &script(Some(900)), vec![]);
     assert_heard(&d, &[(Some(0), 900)], 2);
+}
+
+#[test]
+fn seeks_go_on_after_the_file_is_read() {
+    // Two seconds are read, and decoded, before the first is over.
+    let clip = Script {
+        video: Some((0, 50)),
+        gop: 25,
+        video_first: true,
+        audio: vec![(0, 2_000)],
+        ..Default::default()
+    };
+    let d = play_script(
+        "again",
+        &clip,
+        vec![
+            when(|d| d.picture() >= 1_500, PlayerEvent::SeekAbsolute(ms(400))),
+            when(
+                |d| d.flushed.len() == 1 && d.picture() >= 1_900,
+                PlayerEvent::SeekAbsolute(ms(1_200)),
+            ),
+        ],
+    );
+    assert_eq!(d.flushed.len(), 2, "both seeks landed");
+    let back = |to| d.presented.windows(2).any(|w| w[0] > w[1] && w[1] == to);
+    assert!(back(400) && back(1_200), "{:?}", d.presented);
+    assert_eq!(d.picture(), 1_960);
+    assert_heard(&d, &[(Some(1_200), 800)], 2);
+}
+
+#[test]
+fn a_real_clip_seeks_after_it_is_read() {
+    // Through the H.264 decoder, flushed at the end and used again.
+    let d = play_with(
+        job(Some(&clip()), None),
+        vec![when(
+            |d| d.presented.len() >= 20,
+            PlayerEvent::SeekAbsolute(ms(400)),
+        )],
+        Duration::from_secs(30),
+    );
+    let steps = d.presented.windows(2).map(|w| w[1] - w[0]);
+    let step = steps.filter(|s| *s > 0).min().unwrap();
+    let back = d.presented.windows(2).position(|w| w[1] < w[0]).unwrap();
+    assert_eq!(d.presented[back + 1], 10 * step, "{:?}", d.presented);
+    assert_eq!(d.picture(), 24 * step);
 }

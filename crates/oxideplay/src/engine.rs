@@ -119,6 +119,9 @@ pub enum EngineMsg {
     /// Flow barrier from the executor (today only `SeekFlush`).
     /// Engine drops in-flight buffers and re-anchors its clock.
     Barrier(BarrierKind),
+    /// The sources are read to their end and every frame of them is
+    /// ahead of this message. Only a seek brings more.
+    EndReached,
     /// The executor's `finish()` has run; no more messages will
     /// follow.
     Finished,
@@ -202,7 +205,8 @@ pub struct PlayerEngine {
     /// Sticky flag — set when the demuxer reports `Unsupported` on
     /// its first seek so subsequent UI seeks no-op silently.
     seek_supported: bool,
-    /// True once the executor has reported `Finished`.
+    /// True once the executor has reported `EndReached` or `Finished`:
+    /// what is queued is all there is, unless a seek lands.
     executor_done: bool,
     /// Whether anything at all came out of each decoder.
     seen_audio: bool,
@@ -848,6 +852,8 @@ impl PlayerEngine {
                         );
                     }
                 }
+                // A seek issued in the meantime still gets its answer.
+                EngineMsg::EndReached => self.executor_done = true,
                 EngineMsg::Finished => self.on_executor_done(),
             }
             if self.cue.is_some() {
@@ -863,8 +869,8 @@ impl PlayerEngine {
     fn on_executor_done(&mut self) {
         self.executor_done = true;
         if self.awaiting_barrier() {
-            // The source was read to its end just as the seek was
-            // issued: no barrier is coming.
+            // The executor stopped before it got to the seek: no barrier
+            // is coming.
             self.cue = None;
         }
         self.finish_cue();
@@ -1427,8 +1433,6 @@ impl PlayerEngine {
             return Err(Error::unsupported("nothing to seek"));
         };
         let pts = (target.as_secs_f64() / tb.as_rational().as_f64()).round() as i64;
-        // Fails once the source has been read to its end: what is
-        // already decoded then plays on undisturbed.
         let generation = self.exec_handle.seek_with_generation(stream_idx, pts, tb)?;
         // Drop pre-seek video buffers immediately; the audio already
         // queued to the device plays until the seek lands, and
@@ -1448,6 +1452,7 @@ impl PlayerEngine {
         // Up to 4 s of the old position are still queued, and the clock
         // counts what is played.
         self.driver.flush_audio();
+        self.executor_done = false;
         self.free_run = None;
         self.last_video_pts = None;
         let Some(cue) = self.cue.as_mut() else {

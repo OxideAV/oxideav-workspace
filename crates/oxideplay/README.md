@@ -62,10 +62,10 @@ piped, the player sends periodic progress messages to stderr.
 ### Errors
 
 When the input cannot be read to its end (a truncated download, a disk
-or network error), or when nothing at all could be decoded of one of its
-tracks, a message on stderr says so once playback is over and the exit
-status is 1. Other packets that cannot be decoded are skipped and
-counted.
+or network error), what could be read is played. Then, or when nothing
+at all could be decoded of one of the tracks, a message on stderr says so
+and the exit status is 1. Other packets that cannot be decoded are
+skipped and counted.
 
 Decoded pictures wait in a queue of at most 240 frames or 512 MiB.
 
@@ -84,6 +84,9 @@ on a key frame, often seconds earlier, so the engine takes these steps:
    stays up, and audio from the target on waits.
 4. Once the picture of the target is there it is shown, also while
    paused, and the clock is anchored at the target.
+
+Seeking keeps working after the file has been read to its end, which on
+a short clip is almost at once.
 
 Only one seek is in flight at a time. While a key is held the newest
 target replaces the ones not issued yet, and a seek overtaken this way
