@@ -59,6 +59,14 @@ window / audio output); `--threads N` sets the budget explicitly
 An interactive terminal shows a one-line status bar. When stdout is
 piped, the player sends periodic progress messages to stderr.
 
+### Errors
+
+When the input cannot be read to its end (a truncated download, a disk
+or network error), or when nothing at all could be decoded of one of its
+tracks, a message on stderr says so once playback is over and the exit
+status is 1. Other packets that cannot be decoded are skipped and
+counted.
+
 Decoded pictures wait in a queue of at most 240 frames or 512 MiB.
 
 ## Seeking

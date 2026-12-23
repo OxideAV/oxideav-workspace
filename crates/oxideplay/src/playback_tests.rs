@@ -46,6 +46,8 @@ struct Device {
     /// For each picture presented, its time and that of the sound heard
     /// at that moment, if any.
     synced: Vec<(i64, i64)>,
+    /// What the player says went wrong in the end.
+    error: Option<String>,
     /// What the user does, each step once its condition holds.
     events: VecDeque<Step>,
 }
@@ -180,7 +182,9 @@ fn play(job: serde_json::Value, seek: Option<(f64, Duration)>, limit: Duration) 
 }
 
 fn play_with(job: serde_json::Value, events: Vec<Step>, limit: Duration) -> Device {
-    play_late(job, events, Duration::ZERO, limit)
+    let d = play_late(job, events, Duration::ZERO, limit);
+    assert_eq!(d.error, None);
+    d
 }
 
 /// `latency`: that of the device.
@@ -206,6 +210,7 @@ fn play_late(
         latency,
         dry_since: None,
         synced: Vec::new(),
+        error: None,
         events: events.into(),
     }));
     let log = device.clone();
@@ -242,18 +247,18 @@ fn play_late(
             TrackInfo::default(),
         )
         .run();
-        let _ = done_tx.send(result.is_ok());
+        let _ = done_tx.send(result.err().map(|e| e.to_string()));
     });
-    assert_eq!(
-        done_rx.recv_timeout(limit),
-        Ok(true),
-        "the player did not finish: {:?} pictures up",
-        log.lock().unwrap().presented.len()
-    );
-    Arc::try_unwrap(log)
+    let Ok(error) = done_rx.recv_timeout(limit) else {
+        let up = log.lock().unwrap().presented.len();
+        panic!("the player did not finish: {up} pictures up");
+    };
+    let mut d = Arc::try_unwrap(log)
         .unwrap_or_else(|_| panic!("driver still alive"))
         .into_inner()
-        .unwrap()
+        .unwrap();
+    d.error = error;
+    d
 }
 
 /// 25 pictures of H.264 at 25 fps, no audio.
@@ -350,7 +355,9 @@ fn a_seek_drops_the_audio_queued_before_it() {
 
 /// Play the tracks of `script` until the user quits or it ends.
 fn play_script(name: &str, script: &Script, events: Vec<Step>) -> Device {
-    play_script_late(name, script, events, Duration::ZERO)
+    let d = play_script_late(name, script, events, Duration::ZERO);
+    assert_eq!(d.error, None);
+    d
 }
 
 fn play_script_late(name: &str, script: &Script, events: Vec<Step>, latency: Duration) -> Device {
@@ -665,4 +672,38 @@ fn pictures_wait_for_the_device_latency() {
     );
     assert!(d.dry_since.unwrap().elapsed() >= latency);
     assert_in_sync(&d);
+}
+
+#[test]
+fn a_file_cut_short_is_an_error() {
+    let d = play_script_late(
+        "cut",
+        &Script {
+            broken_from: Some(1_000),
+            ..minute()
+        },
+        vec![],
+        Duration::ZERO,
+    );
+    let error = d.error.as_deref().expect("an error");
+    assert!(error.contains("could not be read past"), "{error}");
+    assert!(error.contains("the file is cut short"), "{error}");
+}
+
+#[test]
+fn a_track_nothing_can_be_decoded_of_is_an_error() {
+    let script = |garbled_from| Script {
+        video: Some((0, 25)),
+        gop: 25,
+        audio: vec![(0, 1_000)],
+        garbled_from,
+        ..Default::default()
+    };
+    let d = play_script_late("garbled", &script(Some(0)), vec![], Duration::ZERO);
+    assert_eq!(d.picture(), 960, "the video plays nevertheless");
+    let error = d.error.as_deref().expect("an error");
+    assert!(error.contains("none of the audio"), "{error}");
+    // A few bad packets are not worth more than a word.
+    let d = play_script("glitch", &script(Some(900)), vec![]);
+    assert_heard(&d, &[(Some(0), 900)], 2);
 }

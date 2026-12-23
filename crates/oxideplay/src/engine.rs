@@ -35,7 +35,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use oxideav::pipeline::{BarrierKind, ExecutorHandle};
+use oxideav::pipeline::{BarrierKind, ExecutorHandle, FailureStage};
 use oxideav_core::{
     AudioFrame, CodecParameters, Error, Frame, MediaType, Result, StreamInfo, VideoFrame,
 };
@@ -204,6 +204,9 @@ pub struct PlayerEngine {
     seek_supported: bool,
     /// True once the executor has reported `Finished`.
     executor_done: bool,
+    /// Whether anything at all came out of each decoder.
+    seen_audio: bool,
+    seen_video: bool,
 
     // ── UI ──────────────────────────────────────────────
     #[cfg(not(target_os = "fullrust"))]
@@ -320,6 +323,8 @@ impl PlayerEngine {
             refresh_picture: false,
             seek_supported: true,
             executor_done: false,
+            seen_audio: false,
+            seen_video: false,
             #[cfg(not(target_os = "fullrust"))]
             tui_guard,
             last_status: Instant::now(),
@@ -343,6 +348,9 @@ impl PlayerEngine {
     /// Run the playback loop on the calling thread until the user
     /// quits or the executor reports finished. Owns the main thread's
     /// life — winit's macOS event loop must be pumped here.
+    ///
+    /// `Err` when something kept part of the media from being played; by
+    /// then the rest of it has been.
     pub fn run(mut self) -> Result<()> {
         let tick_interval = Duration::from_millis(16);
         let status_interval = Duration::from_secs(1);
@@ -447,7 +455,11 @@ impl PlayerEngine {
                 }
             }
             if !keep_going {
-                break;
+                // Best-effort cleanup. The executor handle's Drop sets
+                // the abort flag and the worker tears down in the
+                // background.
+                self.exec_handle.request_abort();
+                return Ok(());
             }
 
             // 2. Drain a bounded chunk of frames into our queues. If
@@ -546,9 +558,59 @@ impl PlayerEngine {
             prof.record(ProfSection::Total, _tick_start.elapsed());
             prof.maybe_flush();
         }
-        // Best-effort cleanup. The executor handle's Drop sets the
-        // abort flag and the worker tears down in the background.
-        self.exec_handle.request_abort();
+        self.report()
+    }
+
+    /// Everything there was has been played. Was it everything there
+    /// should have been?
+    fn report(mut self) -> Result<()> {
+        // Give the terminal back before anything is said.
+        #[cfg(not(target_os = "fullrust"))]
+        drop(self.tui_guard.take());
+        let end = Self::frame_time(self.video_stream.as_ref(), self.last_video_pts);
+        let end = self
+            .last_audio_end
+            .max(to_duration(end.unwrap_or_default()));
+        let end = end.saturating_sub(self.file_start);
+        // A sink blocked on a full channel would never come back.
+        drop(self.frames_rx);
+        let stats = match self.exec_handle.stop_reporting() {
+            Ok(stats) => stats,
+            Err(f) if f.stage == FailureStage::Source => {
+                return Err(Error::other(format!(
+                    "the input could not be read past {}, it may be cut short or damaged: {}",
+                    timings::format_duration(end),
+                    f.error
+                )));
+            }
+            Err(f) => {
+                return Err(Error::other(format!(
+                    "playback failed at {} ({} stage): {}",
+                    timings::format_duration(end),
+                    f.stage,
+                    f.error
+                )));
+            }
+        };
+        if stats.packets_skipped > 0 {
+            // One damaged packet is a glitch. A track of which nothing
+            // came out was not played at all.
+            for (stream, seen, name) in [
+                (&self.video_stream, self.seen_video, "video"),
+                (&self.audio_stream, self.seen_audio, "audio"),
+            ] {
+                if let Some(stream) = stream.as_ref().filter(|_| !seen) {
+                    return Err(Error::other(format!(
+                        "none of the {name} ({}) could be decoded",
+                        stream.params.codec_id
+                    )));
+                }
+            }
+            eprintln!(
+                "oxideplay: {} packets could not be decoded and were skipped",
+                stats.packets_skipped
+            );
+        }
         Ok(())
     }
 
@@ -727,9 +789,11 @@ impl PlayerEngine {
                     // audio / video frames.
                     match frame {
                         Frame::Audio(af) => {
+                            self.seen_audio = true;
                             self.hold_audio(af);
                         }
                         Frame::Video(vf) => {
+                            self.seen_video = true;
                             if let Some(p) = vf.pts {
                                 self.last_video_pts = Some(p);
                             }
