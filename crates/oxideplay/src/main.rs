@@ -13,6 +13,7 @@
 //!   driver name (`pulse`, `alsa`, `pipewire`, `oss`, `wasapi`,
 //!   `asio`, `coreaudio`)
 
+mod audio_sync;
 mod driver;
 mod drivers;
 mod engine;

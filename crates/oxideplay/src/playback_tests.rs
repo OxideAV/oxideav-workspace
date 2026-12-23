@@ -3,7 +3,8 @@
 //! it "plays" queued samples at their own rate and its clock stops when
 //! it runs dry, like the hardware ones. Pins that every stream plays to
 //! its end, whatever the other one does, that a seek leaves no trace of
-//! the old position and that it goes where it was sent.
+//! the old position, that it goes where it was sent, and that picture
+//! and sound keep to their timestamps.
 
 use std::collections::VecDeque;
 use std::sync::mpsc;
@@ -38,6 +39,13 @@ struct Device {
     /// The queued samples, and those played since the last flush.
     pcm: VecDeque<i16>,
     heard: Vec<i16>,
+    /// Time from a sample being played to it being heard.
+    latency: Duration,
+    /// Since when it has had nothing left to play.
+    dry_since: Option<Instant>,
+    /// For each picture presented, its time and that of the sound heard
+    /// at that moment, if any.
+    synced: Vec<(i64, i64)>,
     /// What the user does, each step once its condition holds.
     events: VecDeque<Step>,
 }
@@ -59,6 +67,7 @@ impl Device {
             while self.pcm.len() as f64 > self.queued {
                 self.heard.extend(self.pcm.pop_front());
             }
+            self.dry_since = (self.queued == 0.0).then(|| self.dry_since.unwrap_or(self.last));
         }
     }
 
@@ -78,7 +87,17 @@ impl OutputDriver for Driver {
     fn present_video(&mut self, frame: &VideoFrame) -> Result<()> {
         let mut d = self.device.lock().unwrap();
         let pts = frame.pts.unwrap_or(-1);
+        d.tick();
         d.presented.push(pts);
+        // What was played a latency ago; the end goes on being heard
+        // after the queue has run dry.
+        let samples = |t: Duration| (t.as_secs_f64() * f64::from(d.rate)) as usize;
+        let played = d.heard.len() + d.dry_since.map_or(0, |t| samples(t.elapsed()));
+        let now = played.checked_sub(samples(d.latency) + 1);
+        let now = now.and_then(|n| d.heard.get(n).copied());
+        if let Some((Some(sound), _)) = now.map(|v| runs(&[v])[0]) {
+            d.synced.push((pts, sound));
+        }
         if d.paused {
             d.presented_paused.push(pts);
         }
@@ -134,6 +153,9 @@ impl OutputDriver for Driver {
         d.pcm.clear();
         d.heard.clear();
     }
+    fn audio_latency(&self) -> Duration {
+        self.device.lock().unwrap().latency
+    }
     fn finish_audio_preroll(&mut self) {
         let mut d = self.device.lock().unwrap();
         d.tick();
@@ -158,6 +180,16 @@ fn play(job: serde_json::Value, seek: Option<(f64, Duration)>, limit: Duration) 
 }
 
 fn play_with(job: serde_json::Value, events: Vec<Step>, limit: Duration) -> Device {
+    play_late(job, events, Duration::ZERO, limit)
+}
+
+/// `latency`: that of the device.
+fn play_late(
+    job: serde_json::Value,
+    events: Vec<Step>,
+    latency: Duration,
+    limit: Duration,
+) -> Device {
     let has_audio = job["@display"].get("audio").is_some();
     let device = Arc::new(Mutex::new(Device {
         rate: 48_000,
@@ -171,6 +203,9 @@ fn play_with(job: serde_json::Value, events: Vec<Step>, limit: Duration) -> Devi
         presented_paused: Vec::new(),
         pcm: VecDeque::new(),
         heard: Vec::new(),
+        latency,
+        dry_since: None,
+        synced: Vec::new(),
         events: events.into(),
     }));
     let log = device.clone();
@@ -315,10 +350,15 @@ fn a_seek_drops_the_audio_queued_before_it() {
 
 /// Play the tracks of `script` until the user quits or it ends.
 fn play_script(name: &str, script: &Script, events: Vec<Step>) -> Device {
+    play_script_late(name, script, events, Duration::ZERO)
+}
+
+fn play_script_late(name: &str, script: &Script, events: Vec<Step>, latency: Duration) -> Device {
     let path = script.write(name);
     let video = script.video.map(|_| path.as_str());
     let audio = (!script.audio.is_empty()).then_some(path.as_str());
-    let d = play_with(job(video, audio), events, Duration::from_secs(30));
+    let limit = Duration::from_secs(30);
+    let d = play_late(job(video, audio), events, latency, limit);
     let _ = std::fs::remove_file(path);
     d
 }
@@ -471,4 +511,158 @@ fn a_silent_clip_seeks_to_its_target_too() {
     let after = d.presented.iter().position(|&p| p > 10_000).unwrap();
     assert_eq!(d.presented[after], 29_000);
     assert_eq!(d.presented[after + 1] - d.presented[after], PICTURE);
+}
+
+/// Each picture came up with the sound of its own time: never before it,
+/// and late only as far as a loaded machine makes it.
+fn assert_in_sync(d: &Device) {
+    let mut late: Vec<_> = d.synced.iter().map(|(pts, sound)| sound - pts).collect();
+    late.sort_unstable();
+    assert!(late.len() >= 5, "{:?}", d.synced);
+    assert!(late[0] >= -10, "early pictures: {:?}", d.synced);
+    assert!(late[late.len() / 2] <= 40, "late pictures: {:?}", d.synced);
+}
+
+/// The runs of sound and silence played, `(start, length)` in ms, must
+/// be `want` to within `slack` ms.
+fn assert_heard(d: &Device, want: &[(Option<i64>, i64)], slack: i64) {
+    let got = runs(&d.heard);
+    let near = |a: i64, b: i64| (a - b).abs() <= slack;
+    let same = |a: &(Option<i64>, i64), b: &(Option<i64>, i64)| {
+        near(a.0.unwrap_or(-1000), b.0.unwrap_or(-1000)) && near(a.1, b.1)
+    };
+    assert!(
+        got.len() == want.len() && got.iter().zip(want).all(|(a, b)| same(a, b)),
+        "heard {got:?}, not {want:?}"
+    );
+}
+
+#[test]
+fn a_late_audio_track_waits_for_its_time() {
+    let d = play_script(
+        "late",
+        &Script {
+            video: Some((0, 50)),
+            gop: 50,
+            audio: vec![(1_000, 2_000)],
+            ..Default::default()
+        },
+        vec![],
+    );
+    assert_heard(&d, &[(None, 1_000), (Some(1_000), 1_000)], 2);
+    assert_in_sync(&d);
+}
+
+#[test]
+fn an_audio_track_later_than_the_read_ahead_is_in_sync_too() {
+    // The picture starts on its own, and the device's clock takes over
+    // when the audio shows up.
+    let d = play_script(
+        "later",
+        &Script {
+            video: Some((0, 125)),
+            gop: 50,
+            picture_cost: 5_000,
+            audio: vec![(4_000, 5_000)],
+            ..Default::default()
+        },
+        vec![],
+    );
+    let heard = runs(&d.heard);
+    assert_eq!(heard.last(), Some(&(Some(4_000), 1_000)), "{heard:?}");
+    assert_in_sync(&d);
+    assert_ascending(&d.presented);
+}
+
+#[test]
+fn a_hole_in_the_audio_is_a_silence() {
+    let d = play_script(
+        "hole",
+        &Script {
+            video: Some((0, 50)),
+            gop: 50,
+            audio: vec![(0, 600), (1_200, 2_000)],
+            ..Default::default()
+        },
+        vec![],
+    );
+    let want = [(Some(0), 600), (None, 600), (Some(1_200), 800)];
+    assert_heard(&d, &want, 2);
+    assert_in_sync(&d);
+}
+
+#[test]
+fn priming_samples_are_not_played() {
+    // Two packets before 0 and one that straddles it.
+    let d = play_script(
+        "priming",
+        &Script {
+            video: Some((0, 25)),
+            gop: 25,
+            audio: vec![(-47, 1_000)],
+            ..Default::default()
+        },
+        vec![],
+    );
+    assert_heard(&d, &[(Some(0), 1_013)], 2);
+    assert_in_sync(&d);
+}
+
+#[test]
+fn a_recording_starts_at_its_first_timestamp() {
+    // Not at 0, twenty seconds earlier...
+    let d = play_script(
+        "broadcast",
+        &Script {
+            video: Some((20_100, 1_000)),
+            gop: 50,
+            audio: vec![(20_000, 60_000)],
+            ..Default::default()
+        },
+        vec![
+            // ...which is what the user takes it for.
+            when(
+                |d| d.picture() >= 20_300,
+                PlayerEvent::SeekAbsolute(ms(5_100)),
+            ),
+            when(|d| d.picture() >= 25_300, PlayerEvent::Quit),
+        ],
+    );
+    assert_eq!(d.presented[0], 20_100);
+    assert!(d.presented.contains(&25_100), "{:?}", d.presented);
+    assert_eq!(runs(&d.heard)[0].0, Some(25_100));
+    assert_in_sync(&d);
+}
+
+#[test]
+fn a_new_timeline_is_followed_without_a_wait() {
+    let d = play_script(
+        "splice",
+        &Script {
+            audio: vec![(0, 500), (30_000, 30_500)],
+            ..Default::default()
+        },
+        vec![],
+    );
+    assert_heard(&d, &[(Some(0), 500), (Some(30_000), 500)], 2);
+}
+
+#[test]
+fn pictures_wait_for_the_device_latency() {
+    // A Bluetooth headset, say. The queue is not all there is to hear:
+    // the player also stays until the end is out.
+    let latency = ms(300);
+    let d = play_script_late(
+        "latency",
+        &Script {
+            video: Some((0, 50)),
+            gop: 50,
+            audio: vec![(0, 2_000)],
+            ..Default::default()
+        },
+        vec![],
+        latency,
+    );
+    assert!(d.dry_since.unwrap().elapsed() >= latency);
+    assert_in_sync(&d);
 }

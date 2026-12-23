@@ -82,6 +82,27 @@ target replaces the ones not issued yet, and a seek overtaken this way
 shows the picture it got to, if that is nearer to the new target than the
 one on screen.
 
+## Audio / video sync
+
+The clock is the number of samples the audio device has played, less the
+latency its backend reports (`oxideav_sysaudio::Stream::latency`; with
+SDL2 the size of SDL's own buffer). For that to be the stream's time,
+every audio frame is queued where its timestamp says:
+
+- a track that starts late and holes in it are filled with silence;
+- what comes twice is dropped, and so is what comes before 0, where
+  containers put the codec's priming samples;
+- offsets up to 40 ms while playing are left alone, as containers round
+  their timestamps;
+- timestamps a decoder makes up by counting samples are recognised and
+  replaced by a count from where the demuxer is;
+- a step of more than 10 s with no picture to go with it is a new
+  timeline, which the clock follows.
+
+Playback starts at the first timestamp of any track, which is shown as
+0. While there is no audio to play the clock follows the wall clock.
+`--ao hash` takes the frames as the decoder emits them, untrimmed.
+
 ## On-screen overlay (winit + wgpu)
 
 When the `winit` feature is on (default), the wgpu video output draws an
