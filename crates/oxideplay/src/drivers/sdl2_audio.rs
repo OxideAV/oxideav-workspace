@@ -203,6 +203,16 @@ impl AudioEngine for SdlAudioEngine {
         target.saturating_sub(self.audio_queue_len_samples())
     }
 
+    fn flush(&mut self) {
+        // Take the dropped bytes out of the total too, so the clock —
+        // queued minus pending — does not jump over them.
+        unsafe {
+            let pending = (self.lib.SDL_GetQueuedAudioSize)(self.dev);
+            (self.lib.SDL_ClearQueuedAudio)(self.dev);
+            self.total_queued_bytes = self.total_queued_bytes.saturating_sub(u64::from(pending));
+        }
+    }
+
     fn info(&self) -> String {
         // SDL2 reports "how much is queued"; we can derive an
         // estimate of latency at this instant but it's not a

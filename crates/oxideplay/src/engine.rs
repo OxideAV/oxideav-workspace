@@ -14,9 +14,10 @@
 //! again. Zero executor-side work needed.
 //!
 //! Seek goes through the executor's [`oxideav_pipeline::ExecutorHandle`]
-//! — the engine bumps a local generation counter, calls `seek(...)`,
-//! and discards every `Frame` arriving on `frames_rx` until a matching
-//! `Barrier(SeekFlush { gen, landed_pts, time_base })` lands. The clock
+//! — the engine calls `seek_with_generation(...)` and discards every
+//! `Frame` arriving on `frames_rx` until a matching
+//! `Barrier(SeekFlush { gen, landed_pts, time_base })` lands. The audio
+//! still queued for the device is dropped there too, and the clock
 //! origin is then re-anchored ATOMICALLY at `landed_pts` (converted to
 //! a `Duration` via the matching tb), not at the next audio frame's pts
 //! — pre-fix the "guess from next audio packet" heuristic was
@@ -36,16 +37,19 @@ use crate::timings;
 #[cfg(not(target_os = "fullrust"))]
 use crate::tui;
 
-/// Soft cap on the number of decoded video frames buffered in the
-/// engine's main-thread queue. Bumped from 60 → 240 (≈ 9.6 s @ 25 fps,
-/// ≈ 4 s @ 60 fps) so that `should_throttle_drain` doesn't engage video
-/// back-pressure for a routine 1-2 s of decoder lookahead. The pre-fix
-/// 60-cap kicked in within the first second of a 25 fps file, blocking
-/// the muxed audio frames behind it and starving the audio ring.
-/// Memory cost: ~340 MB worst case for 1080p YUV420P (1.5 B/px × 240
-/// frames). Worth it on any modern workstation; downstream consumers
-/// without that headroom can drop this back via a follow-up.
-const VIDEO_QUEUE_SOFT_CAP: usize = 240;
+/// Most decoded video frames the engine's main-thread queue holds
+/// (≈ 9.6 s @ 25 fps, ≈ 4 s @ 60 fps). A low cap engages video
+/// back-pressure during a routine 1-2 s of decoder lookahead, which
+/// also blocks the audio frames muxed behind it on the same channel.
+const VIDEO_QUEUE_MAX_FRAMES: usize = 240;
+
+/// Memory the queued pictures may take: 240 frames are 0.7 GB at 1080p
+/// but 6 GB of 10-bit 4K, and a hardware decoder fills whatever it is
+/// given. 512 MiB is 172 frames of 1080p, 43 of 4K and 21 of 10-bit 4K.
+const VIDEO_QUEUE_MAX_BYTES: usize = 512 << 20;
+
+/// Frames always allowed, whatever their size.
+const VIDEO_QUEUE_MIN_FRAMES: usize = 8;
 
 /// How stale a decoded video frame can get before we skip it rather
 /// than present it. Same constant as the legacy player.
@@ -117,6 +121,10 @@ pub struct PlayerEngine {
     clock_origin: Duration,
     /// Driver master-clock samples at the moment of the last seek.
     clock_baseline_samples: u64,
+    /// Set while the video plays on without the audio clock: the audio
+    /// track is over, or has a gap longer than the video queue. See
+    /// [`Self::keep_clock_moving`].
+    free_run: Option<FreeRun>,
     /// Cumulative wall-clock duration of audio queued to the
     /// driver. Adds up samples_played / sample_rate.
     last_audio_end: Duration,
@@ -136,8 +144,6 @@ pub struct PlayerEngine {
     /// `Some(gen)` while a seek is mid-flight; cleared when the
     /// matching `Barrier(SeekFlush { gen, landed_pts, .. })` lands.
     seek_pending_gen: Option<u32>,
-    /// Local copy of the last gen we sent. Bumped in `apply_seek`.
-    seek_gen_counter: u32,
     /// Sticky flag — set when the demuxer reports `Unsupported` on
     /// its first seek so subsequent UI seeks no-op silently.
     seek_supported: bool,
@@ -234,6 +240,7 @@ impl PlayerEngine {
             pending_video_params: None,
             clock_origin: Duration::ZERO,
             clock_baseline_samples: 0,
+            free_run: None,
             last_audio_end: Duration::ZERO,
             last_video_pts: None,
             last_video_presented_pts: None,
@@ -241,7 +248,6 @@ impl PlayerEngine {
             volume: 1.0,
             muted: false,
             seek_pending_gen: None,
-            seek_gen_counter: 0,
             seek_supported: true,
             executor_done: false,
             #[cfg(not(target_os = "fullrust"))]
@@ -381,6 +387,7 @@ impl PlayerEngine {
             let t0 = Instant::now();
             if !self.paused {
                 self.pump_inbox()?;
+                self.keep_clock_moving();
             }
             prof.record(ProfSection::PumpInbox, t0.elapsed());
 
@@ -407,8 +414,12 @@ impl PlayerEngine {
             self.draw_status(status_interval);
             prof.record(ProfSection::Status, t0.elapsed());
 
-            // 5. Exit conditions: executor done + audio drained.
-            if self.executor_done && self.audio_drained() && !self.paused {
+            // 5. Exit conditions: executor done + everything played.
+            if self.executor_done
+                && self.audio_drained()
+                && self.video_queue.is_empty()
+                && !self.paused
+            {
                 break;
             }
 
@@ -496,6 +507,59 @@ impl PlayerEngine {
         audio_low || video_full
     }
 
+    /// Frames the video queue may hold, from the size of its pictures.
+    ///
+    /// Twice that while audio is running short: audio and video share
+    /// one channel, so the audio the device is about to need may sit
+    /// right behind the video frame that would be one too many.
+    fn video_queue_cap(frame_bytes: usize, audio_short: bool) -> usize {
+        let cap = (VIDEO_QUEUE_MAX_BYTES / frame_bytes.max(1))
+            .clamp(VIDEO_QUEUE_MIN_FRAMES, VIDEO_QUEUE_MAX_FRAMES);
+        if audio_short { cap * 2 } else { cap }
+    }
+
+    fn current_video_queue_cap(&self) -> usize {
+        let frame_bytes = self.video_queue.back().map_or(0, |q| {
+            q.frame.planes.iter().map(|p| p.data.len()).sum::<usize>()
+        });
+        let audio_short = self.audio_stream.is_some()
+            && self.driver.audio_queue_len_samples() < u64::from(self.audio_rate) / 2;
+        Self::video_queue_cap(frame_bytes, audio_short)
+    }
+
+    /// Hand the clock over when the audio cannot drive it.
+    ///
+    /// The master clock counts the samples the device played, so it
+    /// stops with them. That is right while the decoder is late. It is
+    /// a dead end when no audio is coming: the track ended before the
+    /// video, or the video queue is full and the next audio is further
+    /// down the channel. The position then follows the wall clock until
+    /// audio is queued again.
+    fn keep_clock_moving(&mut self) {
+        if self.audio_stream.is_none() || self.free_run.is_some() {
+            return;
+        }
+        if !self.executor_done && self.video_queue.len() < self.current_video_queue_cap() {
+            return;
+        }
+        self.driver.finish_audio_preroll();
+        if self.driver.audio_queue_len_samples() == 0 && !self.video_queue.is_empty() {
+            self.free_run = Some(FreeRun {
+                from: self.position(),
+                since: Some(Instant::now()),
+            });
+        }
+    }
+
+    /// Audio is back (or a seek landed): the driver's clock leads again
+    /// from `at`.
+    fn anchor_clock(&mut self, at: Duration) {
+        self.clock_baseline_samples =
+            (self.driver.master_clock_pos().as_secs_f64() * f64::from(self.audio_rate)) as u64;
+        self.clock_origin = at;
+        self.free_run = None;
+    }
+
     fn pump_inbox(&mut self) -> Result<()> {
         // Bound the per-tick inbox drain so we don't starve the
         // event loop when the executor is producing fast.
@@ -506,7 +570,7 @@ impl PlayerEngine {
                 self.driver.audio_headroom_samples(),
                 audio_headroom_floor,
                 self.video_queue.len(),
-                VIDEO_QUEUE_SOFT_CAP,
+                self.current_video_queue_cap(),
             ) {
                 return Ok(());
             }
@@ -542,6 +606,9 @@ impl PlayerEngine {
                     // audio / video frames.
                     match frame {
                         Frame::Audio(af) => {
+                            if self.free_run.is_some() {
+                                self.anchor_clock(self.position());
+                            }
                             if self.audio_rate > 0 {
                                 self.last_audio_end += Duration::from_secs_f64(
                                     af.samples as f64 / self.audio_rate as f64,
@@ -754,12 +821,17 @@ impl PlayerEngine {
         Ok(())
     }
 
+    /// Drop the frames that are too late to show — but never the newest
+    /// one: when decoding is slower than real time every frame arrives
+    /// late, and dropping them all would freeze the picture.
     fn trim_video_queue(&mut self) {
         let Some(tb) = self.video_stream.as_ref().map(|s| s.time_base) else {
             return;
         };
         let now = self.position();
-        while let Some(front) = self.video_queue.front() {
+        while self.video_queue.len() > 1
+            && let Some(front) = self.video_queue.front()
+        {
             let pts_secs = front.frame.pts.map(|p| tb.seconds_of(p)).unwrap_or(0.0);
             let target = Duration::from_secs_f64(pts_secs.max(0.0));
             if target + VIDEO_FRAME_MAX_BEHIND < now {
@@ -776,6 +848,9 @@ impl PlayerEngine {
             PlayerEvent::Quit => return false,
             PlayerEvent::TogglePause => {
                 self.paused = !self.paused;
+                if let Some(f) = self.free_run.as_mut() {
+                    f.set_paused(self.paused);
+                }
                 self.driver.set_paused(self.paused);
             }
             PlayerEvent::SeekRelative(d, dir) => {
@@ -871,13 +946,15 @@ impl PlayerEngine {
             return Err(Error::unsupported("nothing to seek"));
         };
         let pts = (target.as_secs_f64() / tb.as_rational().as_f64()).round() as i64;
-        // Drop pre-seek video buffers immediately; audio already
-        // queued to the device will play out, and the seek-pending
-        // discard takes care of fresh frames in flight.
+        // Fails once the source has been read to its end: what is
+        // already decoded then plays on undisturbed.
+        let generation = self.exec_handle.seek_with_generation(stream_idx, pts, tb)?;
+        // Drop pre-seek video buffers immediately; the audio already
+        // queued to the device plays until the seek lands, and the
+        // seek-pending discard takes care of fresh frames in flight.
         self.clear_video_queue();
-        self.seek_gen_counter = self.seek_gen_counter.wrapping_add(1);
-        self.seek_pending_gen = Some(self.seek_gen_counter);
-        self.exec_handle.seek(stream_idx, pts, tb)
+        self.seek_pending_gen = Some(generation);
+        Ok(())
     }
 
     fn on_seek_landed(&mut self, landed: Duration) {
@@ -893,14 +970,11 @@ impl PlayerEngine {
         //
         // `clock_baseline_samples` snapshots the driver's master clock
         // at the moment of the seek so subsequent `position()` reads
-        // give `landed + (real-time elapsed since seek)`.
-        self.clock_baseline_samples = self
-            .driver
-            .master_clock_pos()
-            .as_secs_f64()
-            .max(0.0)
-            .mul_add(self.audio_rate as f64, 0.0) as u64;
-        self.clock_origin = landed;
+        // give `landed + (real-time elapsed since seek)`. That holds
+        // only if the next sample played is a post-seek one, hence the
+        // flush: up to 4 s of the old position are still queued.
+        self.driver.flush_audio();
+        self.anchor_clock(landed);
         // Bootstrap audio-end tracking from the announced anchor so
         // `audio_drained()` and the EOF heuristic stay correct after
         // the seek. The first post-barrier audio frame will add its
@@ -910,6 +984,9 @@ impl PlayerEngine {
     }
 
     fn position(&self) -> Duration {
+        if let Some(f) = self.free_run.as_ref() {
+            return f.position();
+        }
         position_from(
             self.clock_origin,
             self.driver.master_clock_pos(),
@@ -986,6 +1063,25 @@ impl PlayerEngine {
             video_presented: to_dur(self.last_video_presented_pts, self.video_stream.as_ref()),
             video_queue_len: self.video_queue.len(),
         }
+    }
+}
+
+/// Wall-clock position, for the stretches the audio clock cannot cover.
+struct FreeRun {
+    /// Position when `since` was taken.
+    from: Duration,
+    /// `None` while paused.
+    since: Option<Instant>,
+}
+
+impl FreeRun {
+    fn position(&self) -> Duration {
+        self.from + self.since.map_or(Duration::ZERO, |t| t.elapsed())
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.from = self.position();
+        self.since = (!paused).then(Instant::now);
     }
 }
 
@@ -1142,6 +1238,38 @@ mod tests {
             10,
             60
         ));
+    }
+
+    #[test]
+    fn video_queue_cap_follows_the_picture_size() {
+        let cap = PlayerEngine::video_queue_cap;
+        // 720p and below keep the full depth, bigger pictures are held
+        // to the same memory.
+        assert_eq!(cap(1280 * 720 * 3 / 2, false), VIDEO_QUEUE_MAX_FRAMES);
+        for bytes in [1920 * 1080 * 3 / 2, 3840 * 2160 * 3 / 2, 3840 * 2160 * 3] {
+            assert!(cap(bytes, false) * bytes <= VIDEO_QUEUE_MAX_BYTES);
+            assert!(cap(bytes, false) >= 20);
+            assert_eq!(cap(bytes, true), 2 * cap(bytes, false));
+        }
+        // An empty queue has no size to go by; absurd sizes still play.
+        assert_eq!(cap(0, false), VIDEO_QUEUE_MAX_FRAMES);
+        assert_eq!(cap(usize::MAX, false), VIDEO_QUEUE_MIN_FRAMES);
+    }
+
+    #[test]
+    fn free_run_advances_only_while_playing() {
+        let mut f = FreeRun {
+            from: Duration::from_secs(3),
+            since: Some(Instant::now()),
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(f.position() >= Duration::from_millis(3020));
+        f.set_paused(true);
+        let held = f.position();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(f.position(), held);
+        f.set_paused(false);
+        assert!(f.position() >= held);
     }
 
     #[test]

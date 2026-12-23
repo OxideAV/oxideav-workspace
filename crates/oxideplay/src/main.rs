@@ -21,6 +21,8 @@ mod events;
 mod job_sink;
 mod media_controls;
 #[cfg(test)]
+mod playback_tests;
+#[cfg(test)]
 mod stream_params_tests;
 mod timings;
 #[cfg(not(target_os = "fullrust"))]

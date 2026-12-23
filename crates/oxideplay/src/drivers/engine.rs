@@ -90,6 +90,12 @@ pub trait AudioEngine: Send {
     fn audio_headroom_samples(&self) -> u64 {
         u64::MAX
     }
+    /// Drop what is queued but not played yet (a seek landed). Default
+    /// no-op, for engines that keep no queue.
+    fn flush(&mut self) {}
+    /// Play whatever is queued without waiting for more — the stream is
+    /// over, or shorter than the engine's start-up buffer.
+    fn finish_preroll(&mut self) {}
     /// Output-side latency reported by the backend, if available.
     /// See `oxideav_sysaudio::Stream::latency` — over Bluetooth /
     /// network sinks this matters for A/V sync compensation.
@@ -218,6 +224,18 @@ impl OutputDriver for Composite {
             .as_ref()
             .map(|a| a.audio_headroom_samples())
             .unwrap_or(u64::MAX)
+    }
+
+    fn flush_audio(&mut self) {
+        if let Some(a) = self.audio.as_mut() {
+            a.flush();
+        }
+    }
+
+    fn finish_audio_preroll(&mut self) {
+        if let Some(a) = self.audio.as_mut() {
+            a.finish_preroll();
+        }
     }
 
     fn engine_info(&self) -> (Option<String>, Option<String>) {

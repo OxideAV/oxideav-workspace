@@ -116,6 +116,15 @@ pub trait OutputDriver {
         u64::MAX
     }
 
+    /// Drop the audio queued but not played yet. Called when a seek
+    /// lands: what is still in the queue belongs to the old position,
+    /// and playing it out would delay everything after it for good.
+    fn flush_audio(&mut self) {}
+
+    /// No more audio is coming for now: start playing what is queued
+    /// even if it is less than the backend likes to buffer first.
+    fn finish_audio_preroll(&mut self) {}
+
     /// Per-engine one-liner descriptions for the startup banner —
     /// `(video, audio)`. `None` on either side means that engine is
     /// disabled (e.g. `--vo null`). Default returns `(None, None)`;
@@ -193,6 +202,12 @@ impl<D: OutputDriver + ?Sized> OutputDriver for Box<D> {
     }
     fn audio_headroom_samples(&self) -> u64 {
         (**self).audio_headroom_samples()
+    }
+    fn flush_audio(&mut self) {
+        (**self).flush_audio()
+    }
+    fn finish_audio_preroll(&mut self) {
+        (**self).finish_audio_preroll()
     }
     fn engine_info(&self) -> (Option<String>, Option<String>) {
         (**self).engine_info()
