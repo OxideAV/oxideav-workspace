@@ -9,7 +9,8 @@ use oxideav_core::{PixelFormat, VideoFrame};
 use oxideav_pixfmt::{ConvertOptions, FrameInfo, convert};
 
 /// Subsample any supported source to YUV420P plane data. Returns
-/// `(Y, U, V)` with tight strides: `Y` = w×h, `U` = `V` = (w/2)×(h/2).
+/// `(Y, U, V)` with tight strides: `Y` = w×h, `U` = `V` = ⌈w/2⌉×⌈h/2⌉
+/// (odd sizes round the chroma grid up, as the decoders do).
 ///
 /// `src_format` / `src_width` / `src_height` describe the upstream
 /// stream's shape (off `CodecParameters`) — the frame itself no
@@ -27,12 +28,13 @@ pub fn to_yuv420p(
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let w = src_width as usize;
     let h = src_height as usize;
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
 
     if src_format == PixelFormat::Yuv420P {
         return (
             plane_tight(&frame.planes[0].data, frame.planes[0].stride, w, h),
-            plane_tight(&frame.planes[1].data, frame.planes[1].stride, w / 2, h / 2),
-            plane_tight(&frame.planes[2].data, frame.planes[2].stride, w / 2, h / 2),
+            plane_tight(&frame.planes[1].data, frame.planes[1].stride, cw, ch),
+            plane_tight(&frame.planes[2].data, frame.planes[2].stride, cw, ch),
         );
     }
 
@@ -45,12 +47,12 @@ pub fn to_yuv420p(
     ) {
         Ok(conv) => (
             plane_tight(&conv.planes[0].data, conv.planes[0].stride, w, h),
-            plane_tight(&conv.planes[1].data, conv.planes[1].stride, w / 2, h / 2),
-            plane_tight(&conv.planes[2].data, conv.planes[2].stride, w / 2, h / 2),
+            plane_tight(&conv.planes[1].data, conv.planes[1].stride, cw, ch),
+            plane_tight(&conv.planes[2].data, conv.planes[2].stride, cw, ch),
         ),
         Err(_) => {
             let y = vec![128u8; w * h];
-            let chroma = vec![128u8; (w / 2) * (h / 2)];
+            let chroma = vec![128u8; cw * ch];
             (y, chroma.clone(), chroma)
         }
     }

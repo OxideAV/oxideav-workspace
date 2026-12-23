@@ -170,8 +170,8 @@ impl VideoEngine for SdlVideoEngine {
 
         let (yp_buf, up_buf, vp_buf) = to_yuv420p(frame, fmt, w, h);
         let yp = w as c_int;
-        let up = (w / 2) as c_int;
-        let vp = (w / 2) as c_int;
+        let up = w.div_ceil(2) as c_int;
+        let vp = up;
         if let Some(tb) = self.texture.as_ref() {
             let rc = unsafe {
                 (self.lib.SDL_UpdateYUVTexture)(

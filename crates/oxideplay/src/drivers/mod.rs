@@ -33,6 +33,10 @@ pub mod sdl2_video;
 pub mod winit_video;
 #[cfg(feature = "winit")]
 pub mod winit_vo;
+#[cfg(feature = "winit")]
+pub mod yuv_color;
+#[cfg(feature = "winit")]
+pub mod yuv_pass;
 
 // On-screen overlay UI. Built on egui + egui-wgpu, only meaningful
 // alongside the winit/wgpu video pipeline.

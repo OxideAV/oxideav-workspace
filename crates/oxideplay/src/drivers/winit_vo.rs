@@ -322,12 +322,11 @@ impl VideoEngine for WinitVideoEngine {
                 v.set_overlay_state(state);
                 // When paused, the engine doesn't call present_video,
                 // so the overlay would never repaint and the user
-                // couldn't interact with controls. Trigger a
-                // standalone overlay paint here every tick so the
-                // controls stay live (cheap — egui short-circuits if
-                // nothing changed and the alpha is steady).
+                // couldn't interact with controls. Redraw the last
+                // picture with the overlay here every tick so the
+                // controls stay live.
                 if paused {
-                    let _ = v.render_overlay_only();
+                    let _ = v.redraw();
                 }
             }
         }

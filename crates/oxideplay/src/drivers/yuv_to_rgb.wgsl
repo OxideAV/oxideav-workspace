@@ -1,6 +1,10 @@
-// YUV 4:2:0 planar → RGB, BT.709 full-range.
-// Chroma U/V textures are half resolution in each axis; `textureSample`
-// with linear filtering handles the upsampling.
+// Planar YUV → RGB for every subsampling and bit depth.
+//
+// The three planes are separate single-channel textures at their own
+// size; `textureSample` with linear filtering handles the chroma
+// upsampling. The range, matrix and bit depth are folded into one 3×4
+// matrix on the CPU (see `yuv_color.rs`), so the shader has no
+// per-format branches.
 //
 // The vertex stage maps the full-screen triangle's UV coords into the
 // range 0..1 over the *letterboxed content rectangle* inside the
@@ -13,6 +17,13 @@ struct Uniforms {
     //   full-viewport space into [0,1]-over-content space.
     // content_scale.zw = offset so the scaled rectangle is centered.
     content_scale: vec4<f32>,
+    // chroma_scale.xy = share of the chroma planes the picture covers:
+    //   below 1 when an odd luma size rounds the chroma grid up.
+    chroma_scale: vec4<f32>,
+    // Rows of the (y, cb, cr, 1) → R / G / B matrix.
+    to_r: vec4<f32>,
+    to_g: vec4<f32>,
+    to_b: vec4<f32>,
 }
 
 @group(0) @binding(0) var y_tex: texture_2d<f32>;
@@ -44,17 +55,16 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     // Map viewport coords to content-texture coords, centered.
     let uv = (in.viewport - uni.content_scale.zw) * uni.content_scale.xy;
+    let chroma_uv = uv * uni.chroma_scale.xy;
+    let yuv = vec4<f32>(
+        textureSample(y_tex, samp, uv).r,
+        textureSample(u_tex, samp, chroma_uv).r,
+        textureSample(v_tex, samp, chroma_uv).r,
+        1.0,
+    );
     // Bars: outside the letterboxed rectangle → opaque black.
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    let y = textureSample(y_tex, samp, uv).r;
-    let u = textureSample(u_tex, samp, uv).r - 0.5;
-    let v = textureSample(v_tex, samp, uv).r - 0.5;
-    // BT.709 full-range: R = Y + 1.5748 V, G = Y - 0.1873 U - 0.4681 V,
-    //                   B = Y + 1.8556 U
-    let r = y + 1.5748 * v;
-    let g = y - 0.1873 * u - 0.4681 * v;
-    let b = y + 1.8556 * u;
-    return vec4<f32>(r, g, b, 1.0);
+    return vec4<f32>(dot(uni.to_r, yuv), dot(uni.to_g, yuv), dot(uni.to_b, yuv), 1.0);
 }
