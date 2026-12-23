@@ -20,6 +20,7 @@ use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
 use crate::driver::{OverlayState, PlayerEvent, SeekDir};
 use crate::drivers::engine::VideoEngine;
+use crate::drivers::placement::window_size;
 use crate::drivers::winit_video::VideoRenderer;
 
 pub struct WinitVideoEngine {
@@ -38,7 +39,12 @@ struct WinitApp {
     /// the platform signals `Resumed`.
     window: Option<Arc<Window>>,
     video: Option<VideoRenderer>,
+    /// Size the upright picture is shown at, as far as the container
+    /// tells; the window opens with it.
     video_dims: Option<(u32, u32)>,
+    /// A picture has been shown: from here on the window size is the
+    /// user's.
+    presented: bool,
     /// Accumulated PlayerEvents — drained by
     /// `WinitVideoEngine::poll_events`.
     pending: Vec<PlayerEvent>,
@@ -62,6 +68,7 @@ impl WinitVideoEngine {
             window: None,
             video: None,
             video_dims,
+            presented: false,
             pending: Vec::new(),
             quit: false,
             pending_video_params: None,
@@ -96,7 +103,12 @@ impl ApplicationHandler for WinitApp {
         }
         let mut attrs = WindowAttributes::default().with_title("oxideplay");
         if let Some((w, h)) = self.video_dims {
-            attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(w.max(1), h.max(1)));
+            let monitor = event_loop
+                .primary_monitor()
+                .or_else(|| event_loop.available_monitors().next())
+                .map(|m| m.size().into());
+            let (w, h) = window_size((f64::from(w), f64::from(h)), monitor);
+            attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(w, h));
         }
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -123,6 +135,7 @@ impl ApplicationHandler for WinitApp {
         if let (Some(v), Some(p)) = (self.video.as_mut(), self.pending_video_params.as_ref()) {
             v.set_source_video_params(p);
         }
+        self.follow_display_size();
     }
 
     fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -184,6 +197,32 @@ impl ApplicationHandler for WinitApp {
     }
 
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {}
+}
+
+impl WinitApp {
+    /// Until the first picture is up, bring the window to the size the
+    /// stream is shown at. The decoder can correct what the container
+    /// said (cropping, a pixel aspect ratio only the bitstream has), and
+    /// that arrives together with its first picture.
+    fn follow_display_size(&mut self) {
+        let (Some(window), Some(video)) = (self.window.as_ref(), self.video.as_mut()) else {
+            return;
+        };
+        if self.presented || window.fullscreen().is_some() || window.is_maximized() {
+            return;
+        }
+        let Some(size) = video.display_size() else {
+            return;
+        };
+        let monitor = window.current_monitor().map(|m| m.size().into());
+        let wanted = winit::dpi::PhysicalSize::from(window_size(size, monitor));
+        if wanted != window.inner_size()
+            && let Some(got) = window.request_inner_size(wanted)
+        {
+            // Applied at once: no `Resized` event may follow.
+            video.resize(got.width, got.height);
+        }
+    }
 }
 
 fn map_key(ev: &KeyEvent) -> Option<PlayerEvent> {
@@ -290,6 +329,7 @@ impl VideoEngine for WinitVideoEngine {
     fn present(&mut self, frame: &VideoFrame) -> Result<()> {
         if let Some(v) = self.app.video.as_mut() {
             v.render(frame)?;
+            self.app.presented = true;
         }
         Ok(())
     }
@@ -354,6 +394,7 @@ impl VideoEngine for WinitVideoEngine {
         if let Some(v) = self.app.video.as_mut() {
             v.set_source_video_params(params);
         }
+        self.app.follow_display_size();
         self.app.pending_video_params = Some(params.clone());
     }
 }

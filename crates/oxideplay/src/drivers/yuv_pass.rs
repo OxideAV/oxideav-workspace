@@ -1,5 +1,5 @@
 //! The YUV → RGB render pass of the winit driver, independent of any
-//! window: plane textures, colour uniform, letterbox.
+//! window: plane textures, colour uniform, orientation and letterbox.
 //!
 //! [`YuvPass::upload`] hands the planes of a decoded picture to the GPU
 //! straight from the frame's own buffers, at their own stride — one
@@ -13,9 +13,10 @@
 //! it — while paused, or after a resize — without a new upload.
 
 use oxideav_core::{
-    ColorRange, ColorSignal, MatrixCoefficients, PixelFormat, VideoFrame, VideoPlane,
+    ColorRange, ColorSignal, MatrixCoefficients, PixelFormat, VideoFrame, VideoGeometry, VideoPlane,
 };
 
+use crate::drivers::placement::Placement;
 use crate::drivers::video_convert::to_yuv420p;
 use crate::drivers::yuv_color::{SampleDepth, resolve, yuv_to_rgb_rows};
 
@@ -26,6 +27,7 @@ pub struct SourceShape {
     pub width: u32,
     pub height: u32,
     pub signal: ColorSignal,
+    pub geometry: VideoGeometry,
 }
 
 /// Texture format and size of the three planes.
@@ -41,8 +43,8 @@ struct PlaneSet {
     bind_group: wgpu::BindGroup,
 }
 
-/// Floats in the uniform block (five `vec4<f32>`).
-const UNIFORM_FLOATS: usize = 20;
+/// Floats in the uniform block (seven `vec4<f32>`).
+const UNIFORM_FLOATS: usize = 28;
 
 pub struct YuvPass {
     pipeline: wgpu::RenderPipeline,
@@ -54,9 +56,11 @@ pub struct YuvPass {
     /// `R16Unorm` can be created and linearly filtered.
     deep_textures: bool,
     planes: Option<PlaneSet>,
-    /// Size of the picture in `planes`, before any downscale — the
-    /// letterbox follows it.
-    picture: (u32, u32),
+    /// Where the picture in `planes` goes in the target.
+    placement: Placement,
+    /// Shown part of that picture (left, top, width, height), as shares
+    /// of it.
+    crop: [f32; 4],
     chroma_scale: [f32; 2],
     rows: [[f32; 4]; 3],
     /// One-shot guard of the "downscaling content" notice.
@@ -181,7 +185,8 @@ impl YuvPass {
             max_texture_dim,
             deep_textures,
             planes: None,
-            picture: (0, 0),
+            placement: Placement::new(1, 1, &VideoGeometry::new()),
+            crop: [0.0; 4],
             chroma_scale: [1.0; 2],
             rows: [[0.0; 4]; 3],
             warned_downscale: false,
@@ -237,29 +242,24 @@ impl YuvPass {
             self.rows = yuv_to_rgb_rows(range, matrix, SampleDepth::EIGHT);
             self.chroma_scale = chroma_scale(PixelFormat::Yuv420P, pw, ph);
         }
-        self.picture = (w, h);
+        self.placement = Placement::new(w, h, &shape.geometry);
+        let [left, top, width, height] = self.placement.crop;
+        let (w, h) = (f64::from(w), f64::from(h));
+        self.crop = [left / w, top / h, width / w, height / h].map(|v| v as f32);
     }
 
-    /// Fit the picture into a `width × height` target (letterbox /
-    /// pillarbox) and write the uniform block. Call once per submit,
+    /// Fit the upright picture into a `width × height` target (letterbox
+    /// / pillarbox) and write the uniform block. Call once per submit,
     /// before [`draw`](Self::draw).
     pub fn prepare(&self, queue: &wgpu::Queue, width: u32, height: u32) {
-        let target_aspect = width as f32 / height.max(1) as f32;
-        let content_aspect = self.picture.0 as f32 / self.picture.1.max(1) as f32;
-        let mut u = [0.0_f32; UNIFORM_FLOATS];
-        if content_aspect > target_aspect {
-            // Content is wider — black bars top and bottom.
-            let h_frac = target_aspect / content_aspect;
-            u[..4].copy_from_slice(&[1.0, 1.0 / h_frac, 0.0, (1.0 - h_frac) * 0.5]);
-        } else {
-            // Content is taller (or matches) — black bars on the sides.
-            let w_frac = content_aspect / target_aspect;
-            u[..4].copy_from_slice(&[1.0 / w_frac, 1.0, (1.0 - w_frac) * 0.5, 0.0]);
-        }
-        u[4..6].copy_from_slice(&self.chroma_scale);
-        for (dst, row) in u[8..].chunks_exact_mut(4).zip(&self.rows) {
-            dst.copy_from_slice(row);
-        }
+        let [to_u, to_v] = self
+            .placement
+            .fit(width, height)
+            .map(|[x, y, offset]| [x as f32, y as f32, offset as f32, 0.0]);
+        let [cx, cy] = self.chroma_scale;
+        let [to_r, to_g, to_b] = self.rows;
+        let u: [[f32; 4]; UNIFORM_FLOATS / 4] =
+            [to_u, to_v, self.crop, [cx, cy, 0.0, 0.0], to_r, to_g, to_b];
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&u));
     }
 
@@ -518,6 +518,7 @@ fn box_downsample(src: &[u8], src_w: usize, (w, h): (u32, u32), factor: usize) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxideav_core::{CleanAperture, DisplayMatrix, DisplayOrientation, Rational};
 
     struct Gpu {
         device: wgpu::Device,
@@ -629,6 +630,7 @@ mod tests {
             width,
             height,
             signal,
+            geometry: VideoGeometry::new(),
         }
     }
 
@@ -798,5 +800,114 @@ mod tests {
             assert_flat(&row[8..24], [255; 3], "picture");
             assert_flat(&row[24..], [0; 3], "right bar");
         }
+    }
+
+    /// One colour per quadrant: red, green over blue, white. Every
+    /// orientation, drawn at its own size, puts each where the display
+    /// matrix sends it.
+    #[test]
+    fn every_orientation_lands_upright() {
+        let Some(gpu) = gpu() else {
+            eprintln!("no GPU adapter — skipping");
+            return;
+        };
+        const W: u32 = 32;
+        const H: u32 = 16;
+        // Limited-range BT.709 codes of the four colours.
+        let codes = [
+            [63, 102, 240],
+            [173, 42, 26],
+            [32, 240, 118],
+            [235, 128, 128],
+        ];
+        let want = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+        let quadrant = |x: u32, y: u32| usize::from(x >= W / 2) + 2 * usize::from(y >= H / 2);
+        let planes = (0..3)
+            .map(|c| VideoPlane {
+                stride: W as usize,
+                data: (0..W * H)
+                    .map(|i| codes[quadrant(i % W, i / W)][c])
+                    .collect(),
+            })
+            .collect();
+        let frame = VideoFrame { pts: None, planes };
+        let mut s = shape(
+            PixelFormat::Yuv444P,
+            W,
+            H,
+            ColorSignal::from_code_points(1, 1, 1, false),
+        );
+        let mut pass = YuvPass::new(
+            &gpu.device,
+            wgpu::TextureFormat::Rgba8Unorm,
+            gpu.max_dim,
+            gpu.deep,
+        );
+        for o in (0..8).map(|k| DisplayOrientation::new(k % 4, k >= 4)) {
+            s.geometry = VideoGeometry::new().with_orientation(o);
+            pass.upload(&gpu.device, &gpu.queue, &frame, s);
+            let (dw, dh) = o.output_size(W, H);
+            let px = draw(&gpu, &pass, dw, dh);
+            let to_screen = DisplayMatrix::from_orientation_in(o, W, H);
+            // Away from the seams, which the sampler blends.
+            for (x, y) in [
+                (2, 2),
+                (13, 5),
+                (18, 2),
+                (30, 6),
+                (2, 10),
+                (13, 13),
+                (18, 10),
+                (30, 14),
+            ] {
+                let (sx, sy) = to_screen.apply(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let at = sy as usize * dw as usize + sx as usize;
+                assert_flat(
+                    &px[at..=at],
+                    want[quadrant(x, y)],
+                    &format!("{o:?} ({x}, {y})"),
+                );
+            }
+        }
+    }
+
+    /// Wide pixels fill a wider target, and what lies outside the clean
+    /// aperture never shows.
+    #[test]
+    fn pixel_aspect_and_clean_aperture_shape_the_picture() {
+        let Some(gpu) = gpu() else {
+            eprintln!("no GPU adapter — skipping");
+            return;
+        };
+        let white = flat(PixelFormat::Yuv420P, 16, 16, [235, 128, 128], 0);
+        let open = ColorSignal::unspecified();
+        let mut pass = YuvPass::new(
+            &gpu.device,
+            wgpu::TextureFormat::Rgba8Unorm,
+            gpu.max_dim,
+            gpu.deep,
+        );
+        let mut s = shape(PixelFormat::Yuv420P, 16, 16, open);
+        s.geometry = VideoGeometry::new().with_pixel_aspect(Rational::new(2, 1));
+        pass.upload(&gpu.device, &gpu.queue, &white, s);
+        assert_flat(&draw(&gpu, &pass, 32, 16), [255; 3], "2:1 pixels");
+        // The same picture in a square target: bars above and below.
+        let square = draw(&gpu, &pass, 16, 16);
+        assert_flat(&square[..4 * 16], [0; 3], "top bar");
+        assert_flat(&square[4 * 16..12 * 16], [255; 3], "picture");
+        assert_flat(&square[12 * 16..], [0; 3], "bottom bar");
+
+        // White with a black margin of 4 samples that the aperture cuts.
+        let mut framed = white;
+        for (i, y) in framed.planes[0].data.iter_mut().enumerate() {
+            let inside = |v: usize| (4..12).contains(&v);
+            if !inside(i % 16) || !inside(i / 16) {
+                *y = 16;
+            }
+        }
+        s.geometry =
+            VideoGeometry::new().with_clean_aperture(CleanAperture::from_crop(16, 16, 4, 4, 8, 8));
+        pass.upload(&gpu.device, &gpu.queue, &framed, s);
+        assert_flat(&draw(&gpu, &pass, 8, 8), [255; 3], "aperture");
     }
 }

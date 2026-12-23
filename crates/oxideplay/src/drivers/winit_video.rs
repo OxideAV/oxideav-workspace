@@ -6,10 +6,13 @@
 
 use std::sync::Arc;
 
+use crate::drivers::placement::Placement;
 #[cfg(feature = "egui")]
 use crate::drivers::winit_overlay::OverlayUi;
 use crate::drivers::yuv_pass::{SourceShape, YuvPass, samples_deep_textures, wanted_features};
-use oxideav_core::{CodecParameters, ColorSignal, Error, PixelFormat, Result, VideoFrame};
+use oxideav_core::{
+    CodecParameters, ColorSignal, Error, PixelFormat, Result, VideoFrame, VideoGeometry,
+};
 
 pub struct VideoRenderer {
     device: wgpu::Device,
@@ -38,7 +41,7 @@ pub struct VideoRenderer {
     /// Source-side video shape, cached from
     /// `set_source_video_params`. The frame itself no longer carries
     /// `format` / `width` / `height` — they live on the stream's
-    /// `CodecParameters`, like the colour signal.
+    /// `CodecParameters`, like the colour signal and the geometry.
     source: SourceShape,
 }
 
@@ -165,6 +168,7 @@ impl VideoRenderer {
                 width: 0,
                 height: 0,
                 signal: ColorSignal::unspecified(),
+                geometry: VideoGeometry::new(),
             },
         })
     }
@@ -187,6 +191,20 @@ impl VideoRenderer {
             self.source.height = h;
         }
         self.source.signal = params.color_signal;
+        self.source.geometry = params.geometry;
+    }
+
+    /// Size of the source once upright, in square pixels; `None` before
+    /// [`set_source_video_params`](Self::set_source_video_params) gave it
+    /// one.
+    pub fn display_size(&self) -> Option<(f64, f64)> {
+        let SourceShape {
+            width,
+            height,
+            geometry,
+            ..
+        } = self.source;
+        (width > 0 && height > 0).then(|| Placement::new(width, height, &geometry).size)
     }
 
     /// Push the latest player snapshot to the overlay UI.

@@ -14,7 +14,7 @@
 #![allow(non_upper_case_globals)]
 #![allow(dead_code)]
 
-use std::ffi::{c_char, c_int, c_uint, c_void};
+use std::ffi::{c_char, c_double, c_int, c_uint, c_void};
 use std::os::raw::c_uchar;
 
 use dlsym::Library;
@@ -121,7 +121,7 @@ pub struct SDL_AudioSpec {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SDL_Rect {
     pub x: c_int,
     pub y: c_int,
@@ -280,6 +280,20 @@ pub type Fn_SDL_RenderCopy = unsafe extern "C" fn(
     srcrect: *const SDL_Rect,
     dstrect: *const SDL_Rect,
 ) -> c_int;
+/// `SDL_RendererFlip`: mirror the texture left ↔ right, before it is
+/// turned by `angle` degrees clockwise.
+pub const SDL_FLIP_NONE: c_int = 0;
+pub const SDL_FLIP_HORIZONTAL: c_int = 1;
+pub type Fn_SDL_RenderCopyEx = unsafe extern "C" fn(
+    renderer: *mut c_void,
+    texture: *mut c_void,
+    srcrect: *const SDL_Rect,
+    dstrect: *const SDL_Rect,
+    angle: c_double,
+    // `const SDL_Point *`; null turns around the centre of `dstrect`.
+    center: *const c_void,
+    flip: c_int,
+) -> c_int;
 pub type Fn_SDL_RenderPresent = unsafe extern "C" fn(renderer: *mut c_void);
 pub type Fn_SDL_GetRendererOutputSize =
     unsafe extern "C" fn(renderer: *mut c_void, w: *mut c_int, h: *mut c_int) -> c_int;
@@ -328,6 +342,7 @@ pub struct Sdl2Lib {
     pub SDL_UpdateTexture: Fn_SDL_UpdateTexture,
     pub SDL_RenderClear: Fn_SDL_RenderClear,
     pub SDL_RenderCopy: Fn_SDL_RenderCopy,
+    pub SDL_RenderCopyEx: Fn_SDL_RenderCopyEx,
     pub SDL_RenderPresent: Fn_SDL_RenderPresent,
     pub SDL_GetRendererOutputSize: Fn_SDL_GetRendererOutputSize,
 
@@ -423,6 +438,7 @@ impl Sdl2Lib {
                 SDL_UpdateTexture: sym!(Fn_SDL_UpdateTexture, "SDL_UpdateTexture"),
                 SDL_RenderClear: sym!(Fn_SDL_RenderClear, "SDL_RenderClear"),
                 SDL_RenderCopy: sym!(Fn_SDL_RenderCopy, "SDL_RenderCopy"),
+                SDL_RenderCopyEx: sym!(Fn_SDL_RenderCopyEx, "SDL_RenderCopyEx"),
                 SDL_RenderPresent: sym!(Fn_SDL_RenderPresent, "SDL_RenderPresent"),
                 SDL_GetRendererOutputSize: sym!(
                     Fn_SDL_GetRendererOutputSize,

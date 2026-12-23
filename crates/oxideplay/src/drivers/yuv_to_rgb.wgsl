@@ -6,17 +6,19 @@
 // matrix on the CPU (see `yuv_color.rs`), so the shader has no
 // per-format branches.
 //
-// The vertex stage maps the full-screen triangle's UV coords into the
-// range 0..1 over the *letterboxed content rectangle* inside the
-// viewport. Regions outside the rectangle are flagged so the fragment
-// stage can emit black bars (pillar or letter, depending on the
-// aspect-ratio mismatch between content and surface).
+// The fragment stage maps its place in the window back to the picture
+// with one affine map that holds the letterbox, the pixel aspect ratio
+// and the display orientation (see `placement.rs`), and paints whatever
+// falls outside the shown part of the picture black.
 
 struct Uniforms {
-    // content_scale.xy = scale factor applied to uv to move from
-    //   full-viewport space into [0,1]-over-content space.
-    // content_scale.zw = offset so the scaled rectangle is centered.
-    content_scale: vec4<f32>,
+    // Rows of the (x, y, 1) → u / v map from the window (0..1, y down) to
+    // the shown part of the picture (0..1, y down).
+    to_u: vec4<f32>,
+    to_v: vec4<f32>,
+    // Shown part of the picture (the clean aperture), as shares of it:
+    // .xy = top-left corner, .zw = size.
+    crop: vec4<f32>,
     // chroma_scale.xy = share of the chroma planes the picture covers:
     //   below 1 when an odd luma size rounds the chroma grid up.
     chroma_scale: vec4<f32>,
@@ -53,8 +55,9 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
-    // Map viewport coords to content-texture coords, centered.
-    let uv = (in.viewport - uni.content_scale.zw) * uni.content_scale.xy;
+    let place = vec3<f32>(in.viewport, 1.0);
+    let shown = vec2<f32>(dot(uni.to_u.xyz, place), dot(uni.to_v.xyz, place));
+    let uv = uni.crop.xy + shown * uni.crop.zw;
     let chroma_uv = uv * uni.chroma_scale.xy;
     let yuv = vec4<f32>(
         textureSample(y_tex, samp, uv).r,
@@ -62,8 +65,8 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         textureSample(v_tex, samp, chroma_uv).r,
         1.0,
     );
-    // Bars: outside the letterboxed rectangle → opaque black.
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+    // Bars: outside the shown part → opaque black.
+    if (any(shown < vec2<f32>(0.0)) || any(shown > vec2<f32>(1.0))) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     return vec4<f32>(dot(uni.to_r, yuv), dot(uni.to_g, yuv), dot(uni.to_b, yuv), 1.0);

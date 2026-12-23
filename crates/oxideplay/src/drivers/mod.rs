@@ -18,6 +18,8 @@ pub mod hash_engines;
 #[cfg_attr(not(feature = "sysaudio"), allow(dead_code))]
 pub mod headphones_macos;
 #[cfg_attr(not(any(feature = "winit", feature = "sdl2")), allow(dead_code))]
+pub mod placement;
+#[cfg_attr(not(any(feature = "winit", feature = "sdl2")), allow(dead_code))]
 pub mod video_convert;
 
 #[cfg(feature = "sdl2")]
