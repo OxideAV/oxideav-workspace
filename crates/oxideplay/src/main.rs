@@ -24,6 +24,8 @@ mod media_controls;
 mod playback_tests;
 #[cfg(test)]
 mod stream_params_tests;
+#[cfg(test)]
+mod test_media;
 mod timings;
 #[cfg(not(target_os = "fullrust"))]
 mod tui;

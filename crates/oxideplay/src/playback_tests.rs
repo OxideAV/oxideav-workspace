@@ -2,9 +2,10 @@
 //! [`PlayerEngine`], against a driver whose audio device is simulated:
 //! it "plays" queued samples at their own rate and its clock stops when
 //! it runs dry, like the hardware ones. Pins that every stream plays to
-//! its end, whatever the other one does, and that a seek leaves no
-//! trace of the old position.
+//! its end, whatever the other one does, that a seek leaves no trace of
+//! the old position and that it goes where it was sent.
 
+use std::collections::VecDeque;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,10 +14,11 @@ use oxideav::Registries;
 use oxideav::pipeline::{CodecPreferences, Executor, Job};
 use oxideav_core::{AudioFrame, CodecParameters, Result, VideoFrame};
 
-use crate::driver::{OutputDriver, PlayerEvent};
+use crate::driver::{OutputDriver, PlayerEvent, SeekDir};
 use crate::engine::{EngineMsg, PlayerEngine};
 use crate::job_sink::ChannelSink;
 use crate::media_controls::{NoopMediaControls, TrackInfo};
+use crate::test_media::{self, PICTURE, Script, runs};
 
 /// Simulated device: `queued` samples, drained by the wall clock.
 struct Device {
@@ -24,25 +26,45 @@ struct Device {
     played: f64,
     queued: f64,
     last: Instant,
-    /// Samples the device wants before it starts, like the 1 s preroll
-    /// of the system audio engine.
+    /// Seconds the device wants queued before it starts, like the 1 s
+    /// preroll of the system audio engine.
     preroll: Option<f64>,
     presented: Vec<i64>,
     /// Samples dropped by each flush.
     flushed: Vec<f64>,
-    /// Seek to issue once this many samples are queued: (depth, target).
-    seek: Option<(f64, Duration)>,
+    paused: bool,
+    /// Pictures presented while paused.
+    presented_paused: Vec<i64>,
+    /// The queued samples, and those played since the last flush.
+    pcm: VecDeque<i16>,
+    heard: Vec<i16>,
+    /// What the user does, each step once its condition holds.
+    events: VecDeque<Step>,
+}
+
+type Step = (Box<dyn Fn(&Device) -> bool + Send>, PlayerEvent);
+
+fn when(cond: impl Fn(&Device) -> bool + Send + 'static, ev: PlayerEvent) -> Step {
+    (Box::new(cond), ev)
 }
 
 impl Device {
     fn tick(&mut self) {
         let dt = self.last.elapsed().as_secs_f64();
         self.last = Instant::now();
-        if self.preroll.is_none() {
+        if self.preroll.is_none() && !self.paused {
             let n = (dt * f64::from(self.rate)).min(self.queued);
             self.queued -= n;
             self.played += n;
+            while self.pcm.len() as f64 > self.queued {
+                self.heard.extend(self.pcm.pop_front());
+            }
         }
+    }
+
+    /// The picture on screen.
+    fn picture(&self) -> i64 {
+        self.presented.last().copied().unwrap_or(-1)
     }
 }
 
@@ -55,26 +77,30 @@ struct Driver {
 impl OutputDriver for Driver {
     fn present_video(&mut self, frame: &VideoFrame) -> Result<()> {
         let mut d = self.device.lock().unwrap();
-        d.presented.push(frame.pts.unwrap_or(-1));
+        let pts = frame.pts.unwrap_or(-1);
+        d.presented.push(pts);
+        if d.paused {
+            d.presented_paused.push(pts);
+        }
         Ok(())
     }
     fn queue_audio(&mut self, frame: &AudioFrame) -> Result<()> {
         let mut d = self.device.lock().unwrap();
         d.tick();
         d.queued += f64::from(frame.samples);
-        if d.preroll.is_some_and(|p| d.queued >= p) {
+        let (samples, _) = frame.data[0].as_chunks::<2>();
+        d.pcm.extend(samples.iter().map(|b| i16::from_le_bytes(*b)));
+        if d.preroll.is_some_and(|p| d.queued >= p * f64::from(d.rate)) {
             d.preroll = None;
         }
         Ok(())
     }
     fn poll_events(&mut self) -> Vec<PlayerEvent> {
         let mut d = self.device.lock().unwrap();
-        match d.seek {
-            Some((depth, target)) if d.queued >= depth => {
-                d.seek = None;
-                vec![PlayerEvent::SeekAbsolute(target)]
-            }
-            _ => Vec::new(),
+        if d.events.front().is_some_and(|(cond, _)| cond(&d)) {
+            d.events.pop_front().map(|(_, ev)| ev).into_iter().collect()
+        } else {
+            Vec::new()
         }
     }
     fn master_clock_pos(&self) -> Duration {
@@ -85,7 +111,11 @@ impl OutputDriver for Driver {
         d.tick();
         Duration::from_secs_f64(d.played / f64::from(d.rate))
     }
-    fn set_paused(&mut self, _paused: bool) {}
+    fn set_paused(&mut self, paused: bool) {
+        let mut d = self.device.lock().unwrap();
+        d.tick();
+        d.paused = paused;
+    }
     fn set_volume(&mut self, _vol: f32) {}
     fn audio_queue_len_samples(&self) -> u64 {
         let mut d = self.device.lock().unwrap();
@@ -101,6 +131,8 @@ impl OutputDriver for Driver {
         d.tick();
         let dropped = std::mem::take(&mut d.queued);
         d.flushed.push(dropped);
+        d.pcm.clear();
+        d.heard.clear();
     }
     fn finish_audio_preroll(&mut self) {
         let mut d = self.device.lock().unwrap();
@@ -113,24 +145,40 @@ impl OutputDriver for Driver {
 }
 
 /// Run `job` to its end and return the device's log. Panics when the
-/// player is still going after `limit`.
+/// player is still going after `limit`. `seek`: jump there once that
+/// many samples are queued.
 fn play(job: serde_json::Value, seek: Option<(f64, Duration)>, limit: Duration) -> Device {
+    let events = seek.map(|(depth, target)| {
+        when(
+            move |d| d.queued >= depth,
+            PlayerEvent::SeekAbsolute(target),
+        )
+    });
+    play_with(job, events.into_iter().collect(), limit)
+}
+
+fn play_with(job: serde_json::Value, events: Vec<Step>, limit: Duration) -> Device {
     let has_audio = job["@display"].get("audio").is_some();
     let device = Arc::new(Mutex::new(Device {
         rate: 48_000,
         played: 0.0,
         queued: 0.0,
         last: Instant::now(),
-        preroll: Some(48_000.0),
+        preroll: Some(1.0),
         presented: Vec::new(),
         flushed: Vec::new(),
-        seek,
+        paused: false,
+        presented_paused: Vec::new(),
+        pcm: VecDeque::new(),
+        heard: Vec::new(),
+        events: events.into(),
     }));
     let log = device.clone();
     let (done_tx, done_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut reg = Registries::new();
         oxideav_meta::register_all(&mut reg);
+        test_media::register(&mut reg);
         let job = Job::from_json(&job.to_string()).expect("job");
         let (tx, rx) = mpsc::sync_channel::<EngineMsg>(32);
         let handle = Executor::new(&job, &reg)
@@ -263,4 +311,164 @@ fn a_seek_drops_the_audio_queued_before_it() {
     assert!(d.flushed[0] > 2.5 * 48_000.0, "{:?}", d.flushed);
     assert!(d.played < 2.5 * 48_000.0, "played {} samples", d.played);
     assert!(d.played >= 0.9 * 48_000.0, "played {} samples", d.played);
+}
+
+/// Play the tracks of `script` until the user quits or it ends.
+fn play_script(name: &str, script: &Script, events: Vec<Step>) -> Device {
+    let path = script.write(name);
+    let video = script.video.map(|_| path.as_str());
+    let audio = (!script.audio.is_empty()).then_some(path.as_str());
+    let d = play_with(job(video, audio), events, Duration::from_secs(30));
+    let _ = std::fs::remove_file(path);
+    d
+}
+
+const fn ms(ms: i64) -> Duration {
+    Duration::from_millis(ms as u64)
+}
+
+/// A minute of picture and sound, with a key frame every ten seconds.
+fn minute() -> Script {
+    Script {
+        video: Some((0, 1500)),
+        gop: 250,
+        audio: vec![(0, 60_000)],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_seek_resumes_at_its_target() {
+    // Seven seconds past a key frame, and between two pictures.
+    let d = play_script(
+        "target",
+        &minute(),
+        vec![
+            when(
+                |d| d.picture() >= 200,
+                PlayerEvent::SeekAbsolute(ms(17_050)),
+            ),
+            when(|d| d.picture() >= 17_400, PlayerEvent::Quit),
+        ],
+    );
+    let after = d.presented.iter().position(|&p| p > 10_000).unwrap();
+    // Not one of the 176 pictures on the way was shown...
+    assert!(d.presented[after - 1] < 2_000, "{:?}", d.presented);
+    // ...and the first one is the one up at that moment.
+    assert_eq!(d.presented[after], 17_040);
+    assert_ascending(&d.presented);
+    // The sound does not begin before it either.
+    let start = runs(&d.heard)[0].0.unwrap();
+    assert!((17_040..=17_050).contains(&start), "sound from {start}");
+}
+
+#[test]
+fn seeks_past_either_end_stop_there() {
+    let d = play_script(
+        "start",
+        &minute(),
+        vec![
+            when(
+                |d| d.picture() >= 400,
+                PlayerEvent::SeekRelative(ms(10_000), SeekDir::Back),
+            ),
+            when(
+                |d| d.flushed.len() == 1 && d.heard.len() > 800,
+                PlayerEvent::Quit,
+            ),
+        ],
+    );
+    assert!(d.presented[1..].contains(&0), "{:?}", d.presented);
+    assert_eq!(runs(&d.heard)[0].0, Some(0));
+
+    let d = play_script(
+        "beyond",
+        &minute(),
+        vec![when(
+            |d| d.picture() >= 200,
+            PlayerEvent::SeekAbsolute(ms(3_600_000)),
+        )],
+    );
+    // The last picture, not the key frame before it, and that is all.
+    assert_eq!(d.picture(), 59_960);
+    assert!(d.presented[d.presented.len() - 2] < 2_000);
+    assert!(d.heard.is_empty(), "{:?}", runs(&d.heard));
+}
+
+#[test]
+fn a_held_key_keeps_the_picture_moving_and_adds_up() {
+    // Four presses, faster than 2 ms a picture can follow.
+    let right = |seen: usize| {
+        when(
+            move |d| d.picture() >= 200 && d.flushed.len() >= seen,
+            PlayerEvent::SeekRelative(ms(7_000), SeekDir::Forward),
+        )
+    };
+    let d = play_script(
+        "held",
+        &Script {
+            picture_cost: 2_000,
+            ..minute()
+        },
+        vec![
+            right(0),
+            right(0),
+            right(1),
+            right(2),
+            when(|d| d.picture() >= 28_500, PlayerEvent::Quit),
+        ],
+    );
+    let jump = d.presented.windows(2).position(|w| w[1] - w[0] > 5_000);
+    let from = d.presented[jump.unwrap()];
+    // Every press counts from where the ones before it lead.
+    let start = runs(&d.heard)[0].0.unwrap();
+    assert!((start - from - 28_000).abs() < 500, "{from} -> {start}");
+    // Something was shown between the two, and nothing further back.
+    assert_ascending(&d.presented);
+    let on_the_way = d
+        .presented
+        .iter()
+        .filter(|&&p| p > from + 5_000 && p < 28_000);
+    assert!(on_the_way.count() > 0, "{:?}", d.presented);
+}
+
+#[test]
+fn a_seek_while_paused_shows_its_picture() {
+    let d = play_script(
+        "paused",
+        &minute(),
+        vec![
+            when(|d| d.picture() >= 200, PlayerEvent::TogglePause),
+            when(|_| true, PlayerEvent::SeekAbsolute(ms(25_000))),
+            when(
+                |d| d.picture() == 25_000,
+                PlayerEvent::SeekAbsolute(ms(5_000)),
+            ),
+            when(|d| d.picture() == 5_000, PlayerEvent::TogglePause),
+            when(|d| d.picture() >= 5_200, PlayerEvent::Quit),
+        ],
+    );
+    assert_eq!(d.presented_paused, [25_000, 5_000]);
+    assert_eq!(runs(&d.heard)[0].0, Some(5_000));
+}
+
+#[test]
+fn a_silent_clip_seeks_to_its_target_too() {
+    let d = play_script(
+        "silent",
+        &Script {
+            audio: Vec::new(),
+            ..minute()
+        },
+        vec![
+            when(
+                |d| d.picture() >= 200,
+                PlayerEvent::SeekAbsolute(ms(29_000)),
+            ),
+            when(|d| d.picture() >= 29_200, PlayerEvent::Quit),
+        ],
+    );
+    let after = d.presented.iter().position(|&p| p > 10_000).unwrap();
+    assert_eq!(d.presented[after], 29_000);
+    assert_eq!(d.presented[after + 1] - d.presented[after], PICTURE);
 }

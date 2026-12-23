@@ -61,18 +61,26 @@ piped, the player sends periodic progress messages to stderr.
 
 Decoded pictures wait in a queue of at most 240 frames or 512 MiB.
 
-## Atomic seek anchoring
+## Seeking
 
-When the user presses `←` / `→` (or drags the egui seek bar), the engine
-issues an `ExecutorHandle::seek(...)` and waits for the matching
-`BarrierKind::SeekFlush { landed_pts, time_base, .. }` from the
-pipeline. The clock origin is then re-anchored at exactly
-`landed_pts × time_base`, so the position display reads the new time
-the instant the barrier fires, and the audio still queued from the old
-position is dropped — no waiting for the first post-seek audio packet,
-no 50-200 ms guess offset between the video keyframe (≤ target) and the
-next audio packet (≥ target). Subsequent drift reflects only real-time
-elapsed since the seek.
+A seek starts playback at the time asked for. The demuxer can only land
+on a key frame, often seconds earlier, so the engine takes these steps:
+
+1. `ExecutorHandle::seek_with_generation(...)` is issued. From here on
+   the position display and the overlay show the target, and further key
+   presses count from it.
+2. Frames still in flight are dropped until the matching
+   `BarrierKind::SeekFlush` arrives; the audio queued from the old
+   position goes with it.
+3. Frames before the target are decoded and dropped. The old picture
+   stays up, and audio from the target on waits.
+4. Once the picture of the target is there it is shown, also while
+   paused, and the clock is anchored at the target.
+
+Only one seek is in flight at a time. While a key is held the newest
+target replaces the ones not issued yet, and a seek overtaken this way
+shows the picture it got to, if that is nearer to the new target than the
+one on screen.
 
 ## On-screen overlay (winit + wgpu)
 
