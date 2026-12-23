@@ -511,6 +511,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     let mut want_video = !cli.no_video && !is_null_sink(&cli.vo);
     let mut want_audio = !is_null_sink(&cli.ao);
 
+    let mut probed = None;
     let job_json = if let Some(j) = cli.inline.clone() {
         j
     } else if let Some(p) = cli.job.as_deref() {
@@ -525,7 +526,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         // chapter or subtitle track must never stop playback, and a
         // video track without a decoder must not take the audio
         // down with it.
-        let probed = probe_streams(&registries, input);
+        probed = probe_streams(&registries, input);
         let plan = plan_playback(
             probed.as_deref(),
             &registries.codecs,
@@ -597,9 +598,10 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     // Print stream summary on stderr (TUI owns stdout).
     print_status_block(&streams, driver.engine_info());
 
-    // Compute total duration if the source advertised one. Stream
-    // metadata is what the demuxer/probe gave us; not always present.
-    let duration = derive_duration(&streams);
+    // Compute total duration if the source advertised one. Only the
+    // container knows: the executor describes its output streams, whose
+    // length depends on the job.
+    let duration = derive_duration(probed.as_deref().unwrap_or(&streams));
 
     // Optional TUI guard.
     #[cfg(not(target_os = "fullrust"))]
@@ -815,21 +817,15 @@ fn derive_driver_params(
     (sr, ch, video_dims)
 }
 
-/// Best-effort total duration from a stream's `duration` field, in
-/// seconds. Picks audio first, then video. `None` if neither stream
-/// declares a duration (live streams, some malformed files).
+/// Best-effort total duration from the streams' `duration` fields: that
+/// of the longest one. `None` if no stream declares a duration (live
+/// streams, some malformed files).
 fn derive_duration(streams: &[oxideav_core::StreamInfo]) -> Option<Duration> {
     streams
         .iter()
-        .find_map(|s| s.duration.map(|d| (s.time_base, d)))
-        .map(|(tb, d)| {
-            let secs = tb.seconds_of(d);
-            if secs.is_finite() && secs > 0.0 {
-                Duration::from_secs_f64(secs)
-            } else {
-                Duration::ZERO
-            }
-        })
+        .filter_map(|s| Duration::try_from_secs_f64(s.time_base.seconds_of(s.duration?)).ok())
+        .max()
+        .filter(|d| !d.is_zero())
 }
 
 /// Print the status block on stderr that plain `oxideplay` always
@@ -1196,6 +1192,24 @@ mod cli_tests {
         assert_eq!(playback_threads(1, None), 1);
         let cli = Cli::try_parse_from(["oxideplay", "--threads", "6", "x.mp4"]).unwrap();
         assert_eq!(cli.threads, 6);
+    }
+
+    #[test]
+    fn the_container_knows_the_duration() {
+        let mut reg = Registries::new();
+        oxideav_meta::register_all(&mut reg);
+        let clip = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oxideav-cli/tests/fixtures/h264_testsrc_128x96_25f.mp4"
+        );
+        let mut streams = probe_streams(&reg, clip).expect("probe");
+        assert_eq!(derive_duration(&streams), Some(Duration::from_secs(1)));
+        // The longest stream counts, one without a length does not.
+        streams.push(streams[0].clone());
+        streams.push(streams[0].clone());
+        streams[0].duration = None;
+        streams[2].duration = streams[2].duration.map(|d| 2 * d);
+        assert_eq!(derive_duration(&streams), Some(Duration::from_secs(2)));
     }
 
     #[test]
