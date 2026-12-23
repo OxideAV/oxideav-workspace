@@ -7,7 +7,10 @@
 //! full: `2^n − 1` around `2^(n-1)`) followed by the non-constant-
 //! luminance matrix built from `(K_R, K_B)`.
 
-use oxideav_core::{ColorRange, ColorSignal, MatrixCoefficients, PixelFormat};
+use oxideav_core::{
+    ColorPrimaries, ColorRange, ColorSignal, MatrixCoefficients, PixelFormat,
+    TransferCharacteristics,
+};
 
 /// How the samples of a plane sit in the texels they are uploaded to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +33,8 @@ impl SampleDepth {
 ///
 /// * range — the signal, else what the label implies (`YuvJ*` is full),
 ///   else limited, the H.273 default for video;
-/// * matrix — the signal; else BT.2020 when the primaries say BT.2020;
+/// * matrix — the signal; else BT.2020 when the primaries say BT.2020 or
+///   the transfer is PQ or HLG, which BT.2100 defines with no other;
 ///   else BT.601 for JPEG-range labels (JFIF) and standard-definition
 ///   sizes, BT.709 for anything larger.
 pub fn resolve(
@@ -47,7 +51,12 @@ pub fn resolve(
     };
     let matrix = if !signal.matrix.is_unspecified() {
         signal.matrix
-    } else if signal.primaries == oxideav_core::ColorPrimaries::BT2020 {
+    } else if signal.primaries == ColorPrimaries::BT2020
+        || matches!(
+            signal.transfer,
+            TransferCharacteristics::SMPTE_ST2084 | TransferCharacteristics::ARIB_STD_B67
+        )
+    {
         MatrixCoefficients::BT2020_NCL
     } else if implied == Some(ColorRange::Full) || (width <= 1024 && height <= 576) {
         MatrixCoefficients::BT601_525
@@ -222,6 +231,17 @@ mod tests {
             resolve(open, PixelFormat::YuvJ420P, 4000, 3000),
             (ColorRange::Full, MatrixCoefficients::BT601_525)
         );
+        for transfer in [16, 18] {
+            assert_eq!(
+                resolve(
+                    ColorSignal::from_code_points(2, transfer, 2, false),
+                    yuv,
+                    1920,
+                    1080
+                ),
+                (ColorRange::Limited, MatrixCoefficients::BT2020_NCL)
+            );
+        }
         // What the stream states always wins.
         let stated = ColorSignal::from_code_points(9, 16, 9, true);
         assert_eq!(

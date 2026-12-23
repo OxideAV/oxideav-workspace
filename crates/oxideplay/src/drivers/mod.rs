@@ -32,6 +32,8 @@ pub mod sdl2_root;
 pub mod sdl2_video;
 
 #[cfg(feature = "winit")]
+pub mod tone_map;
+#[cfg(feature = "winit")]
 pub mod winit_video;
 #[cfg(feature = "winit")]
 pub mod winit_vo;

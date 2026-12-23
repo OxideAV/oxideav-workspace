@@ -80,7 +80,14 @@ size, or at 90 % of what the monitor holds when the picture is larger.
 The overlay is drawn afterwards and stays upright. SDL2 does the same for
 quarter turns and mirrors.
 
-PQ and HLG transfer curves are not tone-mapped yet.
+PQ and HLG pictures are tone-mapped to SDR BT.709 in the shader: the
+BT.2100 curve gives linear light, the primaries become those of BT.709,
+and SDR white stands for the 203 cd/m2 reference white of BT.2408.
+Highlights up to 1000 cd/m2 are rolled off with the BT.2390 EETF;
+anything brighter is white, because `CodecParameters` does not carry the
+mastering or content light level yet. SDR BT.2020 and P3-D65 only have
+their primaries converted, and other SDR pictures are left alone. SDL2
+does none of this.
 
 ## Atomic seek anchoring
 

@@ -17,6 +17,7 @@ use oxideav_core::{
 };
 
 use crate::drivers::placement::Placement;
+use crate::drivers::tone_map::{Curve, ToneMap};
 use crate::drivers::video_convert::to_yuv420p;
 use crate::drivers::yuv_color::{SampleDepth, resolve, yuv_to_rgb_rows};
 
@@ -43,11 +44,14 @@ struct PlaneSet {
     bind_group: wgpu::BindGroup,
 }
 
-/// Floats in the uniform block (seven `vec4<f32>`).
-const UNIFORM_FLOATS: usize = 28;
+/// Floats in the uniform block (eleven `vec4<f32>`).
+const UNIFORM_FLOATS: usize = 44;
 
 pub struct YuvPass {
-    pipeline: wgpu::RenderPipeline,
+    /// Draws SDR BT.709 pictures.
+    plain: wgpu::RenderPipeline,
+    /// Draws everything that needs its [`ToneMap`].
+    tone_mapped: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform_buffer: wgpu::Buffer,
@@ -63,6 +67,8 @@ pub struct YuvPass {
     crop: [f32; 4],
     chroma_scale: [f32; 2],
     rows: [[f32; 4]; 3],
+    /// From the stream's R'G'B' to the display's.
+    tone_map: ToneMap,
     /// One-shot guard of the "downscaling content" notice.
     warned_downscale: bool,
 }
@@ -137,31 +143,33 @@ impl YuvPass {
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("yuv-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = |entry_point| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("yuv-pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("yuv-sampler"),
@@ -178,7 +186,8 @@ impl YuvPass {
         });
 
         Self {
-            pipeline,
+            plain: pipeline("fs"),
+            tone_mapped: pipeline("fs_tone_mapped"),
             bind_group_layout,
             sampler,
             uniform_buffer,
@@ -189,6 +198,7 @@ impl YuvPass {
             crop: [0.0; 4],
             chroma_scale: [1.0; 2],
             rows: [[0.0; 4]; 3],
+            tone_map: ToneMap::new(ColorSignal::unspecified()),
             warned_downscale: false,
         }
     }
@@ -242,6 +252,7 @@ impl YuvPass {
             self.rows = yuv_to_rgb_rows(range, matrix, SampleDepth::EIGHT);
             self.chroma_scale = chroma_scale(PixelFormat::Yuv420P, pw, ph);
         }
+        self.tone_map = ToneMap::new(signal);
         self.placement = Placement::new(w, h, &shape.geometry);
         let [left, top, width, height] = self.placement.crop;
         let (w, h) = (f64::from(w), f64::from(h));
@@ -258,8 +269,24 @@ impl YuvPass {
             .map(|[x, y, offset]| [x as f32, y as f32, offset as f32, 0.0]);
         let [cx, cy] = self.chroma_scale;
         let [to_r, to_g, to_b] = self.rows;
-        let u: [[f32; 4]; UNIFORM_FLOATS / 4] =
-            [to_u, to_v, self.crop, [cx, cy, 0.0, 0.0], to_r, to_g, to_b];
+        let map = &self.tone_map;
+        let [gamut_r, gamut_g, gamut_b] = map
+            .gamut
+            .map(|[r, g, b]| [r as f32, g as f32, b as f32, 0.0]);
+        let tone = [map.curve as u8 as f64, map.knee, map.pq_peak, map.pq_white];
+        let u: [[f32; 4]; UNIFORM_FLOATS / 4] = [
+            to_u,
+            to_v,
+            self.crop,
+            [cx, cy, 0.0, 0.0],
+            to_r,
+            to_g,
+            to_b,
+            gamut_r,
+            gamut_g,
+            gamut_b,
+            tone.map(|v| v as f32),
+        ];
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&u));
     }
 
@@ -283,7 +310,11 @@ impl YuvPass {
             multiview_mask: None,
         });
         if let Some(planes) = self.planes.as_ref() {
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(if self.tone_map.curve == Curve::AsIs {
+                &self.plain
+            } else {
+                &self.tone_mapped
+            });
             pass.set_bind_group(0, &planes.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -518,6 +549,7 @@ fn box_downsample(src: &[u8], src_w: usize, (w, h): (u32, u32), factor: usize) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drivers::tone_map::reference;
     use oxideav_core::{CleanAperture, DisplayMatrix, DisplayOrientation, Rational};
 
     struct Gpu {
@@ -909,5 +941,59 @@ mod tests {
             VideoGeometry::new().with_clean_aperture(CleanAperture::from_crop(16, 16, 4, 4, 8, 8));
         pass.upload(&gpu.device, &gpu.queue, &framed, s);
         assert_flat(&draw(&gpu, &pass, 8, 8), [255; 3], "aperture");
+    }
+
+    /// HDR and wide-gamut pictures come out as the `f64` reference of
+    /// `tone_map` says, black to the brightest code and with colours
+    /// outside BT.709.
+    #[test]
+    fn hdr_is_drawn_as_the_reference_says() {
+        let Some(gpu) = gpu() else {
+            eprintln!("no GPU adapter — skipping");
+            return;
+        };
+        let format = PixelFormat::Yuv420P10Le;
+        // (Y, Cb, Cr) 10-bit limited-range codes.
+        let greys = [64, 100, 250, 448, 573, 651, 722, 800, 940].map(|y| [y, 512, 512]);
+        let colours = [
+            [313, 387, 789],
+            [600, 300, 420],
+            [160, 880, 480],
+            [448, 400, 640],
+            [723, 540, 470],
+        ];
+        for (p, t) in [(9, 16), (9, 18), (12, 16), (9, 14), (12, 1), (1, 16)] {
+            let signal = ColorSignal::from_code_points(p, t, 9, false);
+            let map = ToneMap::new(signal);
+            let mut pass = YuvPass::new(
+                &gpu.device,
+                wgpu::TextureFormat::Rgba8Unorm,
+                gpu.max_dim,
+                gpu.deep,
+            );
+            for codes in greys.iter().chain(&colours) {
+                // The BT.2020 matrix, solved for R, G and B.
+                let y = (f64::from(codes[0]) / 4.0 - 16.0) / 219.0;
+                let cb = (f64::from(codes[1]) / 4.0 - 128.0) / 224.0;
+                let cr = (f64::from(codes[2]) / 4.0 - 128.0) / 224.0;
+                let (r, b) = (y + 1.4746 * cr, y + 1.8814 * cb);
+                let g = (y - 0.2627 * r - 0.0593 * b) / 0.6780;
+                let want = reference::display(&map, [r, g, b]);
+
+                let frame = flat(format, 16, 16, *codes, 0);
+                let s = shape(format, 16, 16, signal);
+                pass.upload(&gpu.device, &gpu.queue, &frame, s);
+                for px in draw(&gpu, &pass, 16, 16) {
+                    for (g, w) in px.iter().zip(want) {
+                        let off = f64::from(*g) - w * 255.0;
+                        assert!(
+                            off.abs() <= if gpu.deep { 1.0 } else { 6.0 },
+                            "{p}/{t} {codes:?}: {px:?} != {:?}",
+                            want.map(|v| v * 255.0)
+                        );
+                    }
+                }
+            }
+        }
     }
 }
