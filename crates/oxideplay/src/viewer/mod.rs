@@ -20,21 +20,21 @@
 
 // Without a window output compiled in, the viewer can only report that
 // it has nowhere to draw; its input / HUD plumbing goes unused.
-#![cfg_attr(not(any(feature = "winit", feature = "sdl2")), allow(dead_code))]
+#![cfg_attr(not(any(oxideplay_winit, feature = "sdl2")), allow(dead_code))]
 
 pub mod state;
 
 mod soft;
 
-#[cfg(feature = "winit")]
+#[cfg(oxideplay_winit)]
 mod blit;
-#[cfg(feature = "viewer-gpu")]
+#[cfg(oxideplay_viewer_gpu)]
 mod gpu_pt;
-#[cfg(all(feature = "winit", feature = "egui"))]
+#[cfg(all(oxideplay_winit, oxideplay_egui))]
 mod hud_egui;
 #[cfg(feature = "sdl2")]
 mod sdl_front;
-#[cfg(feature = "winit")]
+#[cfg(oxideplay_winit)]
 mod winit_front;
 
 use std::sync::Arc;
@@ -133,7 +133,7 @@ pub trait Frontend {
 /// State of the lazily created GPU path tracer. Only frontends with
 /// the `viewer-gpu` path ever report `Ready`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(feature = "viewer-gpu"), allow(dead_code))]
+#[cfg_attr(not(oxideplay_viewer_gpu), allow(dead_code))]
 pub enum GpuPtStatus {
     /// Kernel compiling (first use in the process takes ~1.5 s).
     Compiling,
@@ -147,11 +147,11 @@ const GPU_PT_START_SPP: u32 = 2;
 
 /// Next GPU path-trace samples-per-frame from the last frame interval.
 fn adapt_gpu_spp(spp: u32, interval: Duration) -> u32 {
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     {
         gpu_pt::adapt_spp(spp, interval)
     }
-    #[cfg(not(feature = "viewer-gpu"))]
+    #[cfg(not(oxideplay_viewer_gpu))]
     {
         let _ = interval;
         spp
@@ -355,14 +355,14 @@ pub fn run(input: &str, vo: &str) -> Result<()> {
 
 fn open_frontend(vo: &str, title: &str) -> Result<Box<dyn Frontend>> {
     match vo {
-        #[cfg(feature = "winit")]
+        #[cfg(oxideplay_winit)]
         "winit" => Ok(Box::new(winit_front::WinitFrontend::new(title)?)),
         #[cfg(feature = "sdl2")]
         "sdl2" => Ok(Box::new(sdl_front::SdlFrontend::new(title)?)),
         "auto" => {
             #[allow(unused_mut)]
             let mut errors: Vec<String> = Vec::new();
-            #[cfg(feature = "winit")]
+            #[cfg(oxideplay_winit)]
             match winit_front::WinitFrontend::new(title) {
                 Ok(f) => return Ok(Box::new(f)),
                 Err(e) => errors.push(format!("winit: {e}")),

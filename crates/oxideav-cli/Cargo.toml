@@ -49,7 +49,7 @@ log = { workspace = true, features = ["std"] }
 # `#![cfg(target_os = "linux")]` (vulkan-video also Windows). The CLI
 # tolerates a missing engine (probe returns `vec![]`) so other
 # platforms still build cleanly.
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "fullrust"))'.dependencies]
 oxideav-nvidia = { workspace = true }
 oxideav-vaapi = { workspace = true }
 oxideav-vdpau = { workspace = true }
@@ -81,3 +81,6 @@ oxideav-meta = { workspace = true }
 oxideav-meta = { path = "../oxideav-meta", default-features = false, features = [
     "audio", "video", "image", "assets", "subtitles", "3d", "source", "generator", "dvd",
 ] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("fullrust"))'] }

@@ -33,7 +33,6 @@ use oxideav_core::{CodecParameters, Error, Frame, MediaType, Result, StreamInfo,
 use crate::driver::{OutputDriver, OverlayState, PlayerEvent, SeekDir};
 use crate::media_controls::{MediaCommand, MediaControls, PlaybackState, TrackInfo};
 use crate::timings;
-#[cfg(not(target_os = "fullrust"))]
 use crate::tui;
 
 /// Soft cap on the number of decoded video frames buffered in the
@@ -145,7 +144,6 @@ pub struct PlayerEngine {
     executor_done: bool,
 
     // ── UI ──────────────────────────────────────────────
-    #[cfg(not(target_os = "fullrust"))]
     tui_guard: Option<tui::TuiGuard>,
     last_status: Instant,
     duration: Option<Duration>,
@@ -183,7 +181,7 @@ impl PlayerEngine {
         frames_rx: Receiver<EngineMsg>,
         streams: &[StreamInfo],
         duration: Option<Duration>,
-        #[cfg(not(target_os = "fullrust"))] tui_guard: Option<tui::TuiGuard>,
+        tui_guard: Option<tui::TuiGuard>,
         media_controls: Box<dyn MediaControls>,
         track_info: TrackInfo,
     ) -> Self {
@@ -244,7 +242,6 @@ impl PlayerEngine {
             seek_gen_counter: 0,
             seek_supported: true,
             executor_done: false,
-            #[cfg(not(target_os = "fullrust"))]
             tui_guard,
             last_status: Instant::now(),
             duration,
@@ -331,7 +328,6 @@ impl PlayerEngine {
             // 1. Gather events (driver + tui + OS Now Playing).
             let mut events = self.driver.poll_events();
             prof.record(ProfSection::PollEvents, t0.elapsed());
-            #[cfg(not(target_os = "fullrust"))]
             if self.tui_guard.is_some() {
                 events.extend(tui::poll_events(Duration::ZERO));
             }
@@ -938,7 +934,6 @@ impl PlayerEngine {
         if due {
             self.last_status = now;
         }
-        #[cfg(not(target_os = "fullrust"))]
         if self.tui_guard.is_some() {
             let _ = tui::draw_status(
                 self.position(),
