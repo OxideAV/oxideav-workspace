@@ -42,7 +42,7 @@ oxideav-embroidery = { path = "crates/oxideav-embroidery", version = "0.0" }
 oxideav-flac = { path = "crates/oxideav-flac", version = "0.0" }
 oxideav-shorten = { path = "crates/oxideav-shorten", version = "0.0" }
 oxideav-mkv = { path = "crates/oxideav-mkv", version = "0.0" }
-oxideav-mp4 = { path = "crates/oxideav-mp4", version = "0.0" }
+oxideav-mp4 = { path = "crates/oxideav-mp4", version = ">=0.0.12, <0.2" }
 oxideav-avi = { path = "crates/oxideav-avi", version = "0.0" }
 oxideav-mov = { path = "crates/oxideav-mov", version = "0.0" }
 oxideav-riff = { path = "crates/oxideav-riff", version = "0.0" }
