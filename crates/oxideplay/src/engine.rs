@@ -565,7 +565,6 @@ impl PlayerEngine {
     /// should have been?
     fn report(mut self) -> Result<()> {
         // Give the terminal back before anything is said.
-        #[cfg(not(target_os = "fullrust"))]
         drop(self.tui_guard.take());
         let end = Self::frame_time(self.video_stream.as_ref(), self.last_video_pts);
         let end = self

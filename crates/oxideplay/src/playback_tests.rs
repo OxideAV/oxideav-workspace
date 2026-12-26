@@ -241,7 +241,6 @@ fn play_late(
             rx,
             &streams,
             None,
-            #[cfg(not(target_os = "fullrust"))]
             None,
             Box::new(NoopMediaControls),
             TrackInfo::default(),
