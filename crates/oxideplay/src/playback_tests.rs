@@ -517,7 +517,15 @@ fn a_silent_clip_seeks_to_its_target_too() {
     );
     let after = d.presented.iter().position(|&p| p > 10_000).unwrap();
     assert_eq!(d.presented[after], 29_000);
-    assert_eq!(d.presented[after + 1] - d.presented[after], PICTURE);
+    // The next picture shown is a later one of the clip. A stalled
+    // machine may skip pictures (a shared CI runner skipped one), so the
+    // step is a whole number of pictures, not necessarily one.
+    let step = d.presented[after + 1] - d.presented[after];
+    assert!(
+        step > 0 && step % PICTURE == 0 && step <= 10 * PICTURE,
+        "{:?}",
+        d.presented
+    );
 }
 
 /// Each picture came up with the sound of its own time: never before it,

@@ -166,7 +166,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -177,7 +177,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1241,7 +1241,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1800,7 +1800,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2589,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-ac3"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "oxideav-core",
 ]
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-av1"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "oxideav-core",
 ]
@@ -2678,10 +2678,21 @@ dependencies = [
 [[package]]
 name = "oxideav-avif"
 version = "0.0.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed2f686dd07b127da34b88ab4bcbab8abf8ad000da8d32b7f5c35f246b0c0e38"
 dependencies = [
  "oxideav-av1",
  "oxideav-core",
- "oxideav-heif",
+ "oxideav-heif 0.0.17",
+]
+
+[[package]]
+name = "oxideav-avif"
+version = "0.0.21"
+dependencies = [
+ "oxideav-av1",
+ "oxideav-core",
+ "oxideav-heif 0.0.17",
 ]
 
 [[package]]
@@ -2693,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-bitstream"
-version = "0.0.5"
+version = "0.0.7"
 
 [[package]]
 name = "oxideav-bluray"
@@ -2756,16 +2767,16 @@ name = "oxideav-cli-convert"
 version = "0.0.13"
 dependencies = [
  "indexmap",
- "oxideav-avif",
+ "oxideav-avif 0.0.20",
  "oxideav-bmp",
  "oxideav-core",
  "oxideav-generator",
  "oxideav-gif",
  "oxideav-gltf",
  "oxideav-h265",
- "oxideav-heif",
+ "oxideav-heif 0.0.16",
  "oxideav-ico",
- "oxideav-image",
+ "oxideav-image 0.0.8",
  "oxideav-image-filter",
  "oxideav-mesh3d",
  "oxideav-meta",
@@ -2860,7 +2871,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-fbx"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "compcol 0.6.11",
  "oxideav-core",
@@ -2994,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-h265"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "oxideav-core",
 ]
@@ -3009,7 +3020,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-hdr"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3018,6 +3029,20 @@ dependencies = [
 [[package]]
 name = "oxideav-heif"
 version = "0.0.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47bc2393803f402963b2a28584b8fad2425307ccde3447408770c9b7b428968e"
+dependencies = [
+ "compcol 0.6.11",
+ "oxideav-av1",
+ "oxideav-core",
+ "oxideav-h264",
+ "oxideav-h265",
+ "oxideav-h266",
+]
+
+[[package]]
+name = "oxideav-heif"
+version = "0.0.17"
 dependencies = [
  "compcol 0.6.11",
  "oxideav-av1",
@@ -3074,7 +3099,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-ifc"
-version = "0.0.5"
+version = "0.0.8"
 dependencies = [
  "oxideav-core",
  "oxideav-mesh3d",
@@ -3099,6 +3124,16 @@ dependencies = [
 [[package]]
 name = "oxideav-image"
 version = "0.0.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a793a088ee7652d51e4d37b7feb48738ed8ac4232105ce4967087f444167033"
+dependencies = [
+ "oxideav-core",
+ "oxideav-pixfmt",
+]
+
+[[package]]
+name = "oxideav-image"
+version = "0.0.9"
 dependencies = [
  "oxideav-core",
  "oxideav-pixfmt",
@@ -3128,7 +3163,7 @@ dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
  "oxideav-fbx",
- "oxideav-image",
+ "oxideav-image 0.0.9",
  "oxideav-image-filter",
  "oxideav-mesh3d",
  "oxideav-meta",
@@ -3200,7 +3235,7 @@ dependencies = [
  "oxideav-audiotoolbox",
  "oxideav-av1",
  "oxideav-avi",
- "oxideav-avif",
+ "oxideav-avif 0.0.21",
  "oxideav-basic",
  "oxideav-bluray",
  "oxideav-bmp",
@@ -3234,7 +3269,7 @@ dependencies = [
  "oxideav-h265",
  "oxideav-h266",
  "oxideav-hdr",
- "oxideav-heif",
+ "oxideav-heif 0.0.17",
  "oxideav-http",
  "oxideav-huffyuv",
  "oxideav-icer",
@@ -3534,7 +3569,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-pipeline"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "criterion 0.5.1",
  "indexmap",
@@ -3568,7 +3603,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-prores"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3597,7 +3632,7 @@ version = "0.0.8"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
- "oxideav-image",
+ "oxideav-image 0.0.9",
  "oxideav-mesh3d",
  "oxideav-mjpeg",
  "oxideav-openexr",
@@ -3683,7 +3718,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-step"
-version = "0.0.3"
+version = "0.0.5"
 dependencies = [
  "oxideav-core",
  "oxideav-ifc",
@@ -3765,9 +3800,9 @@ dependencies = [
  "oxideav-gltf",
  "oxideav-gsm",
  "oxideav-h263",
- "oxideav-heif",
+ "oxideav-heif 0.0.17",
  "oxideav-icer",
- "oxideav-image",
+ "oxideav-image 0.0.9",
  "oxideav-image-filter",
  "oxideav-jpeg2000",
  "oxideav-jpegxl",
@@ -3906,7 +3941,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-videotoolbox"
-version = "0.0.8"
+version = "0.0.11"
 dependencies = [
  "dlsym",
  "oxideav-bitstream",
@@ -4648,7 +4683,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.101.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5108,7 +5143,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.7",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5833,7 +5868,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
