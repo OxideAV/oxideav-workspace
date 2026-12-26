@@ -5,6 +5,8 @@
 //! runtime via `--vo` / `--ao` and hands them to
 //! [`engine::Composite`].
 
+pub mod ansi;
+
 // The conversion / routing helpers are only reached from the backends
 // that use them; slimmer feature sets leave parts of them unused.
 #[cfg_attr(not(all(feature = "sdl2", feature = "sysaudio")), allow(dead_code))]
@@ -12,12 +14,10 @@ pub mod audio_convert;
 #[cfg_attr(not(feature = "sysaudio"), allow(dead_code))]
 pub mod audio_routing;
 pub mod engine;
-#[cfg(target_os = "fullrust")]
-pub mod fullrust;
 pub mod hash_engines;
 #[cfg_attr(not(feature = "sysaudio"), allow(dead_code))]
 pub mod headphones_macos;
-#[cfg_attr(not(any(feature = "winit", feature = "sdl2")), allow(dead_code))]
+#[cfg_attr(not(any(oxideplay_winit, feature = "sdl2")), allow(dead_code))]
 pub mod video_convert;
 
 #[cfg(feature = "sdl2")]
@@ -29,14 +29,14 @@ pub mod sdl2_root;
 #[cfg(feature = "sdl2")]
 pub mod sdl2_video;
 
-#[cfg(feature = "winit")]
+#[cfg(oxideplay_winit)]
 pub mod winit_video;
-#[cfg(feature = "winit")]
+#[cfg(oxideplay_winit)]
 pub mod winit_vo;
 
 // On-screen overlay UI. Built on egui + egui-wgpu, only meaningful
 // alongside the winit/wgpu video pipeline.
-#[cfg(feature = "egui")]
+#[cfg(oxideplay_egui)]
 pub mod winit_overlay;
 
 #[cfg(feature = "sysaudio")]

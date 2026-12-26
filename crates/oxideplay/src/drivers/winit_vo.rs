@@ -132,13 +132,13 @@ impl ApplicationHandler for WinitApp {
         // — we then suppress our own key/keybind handling for the
         // same event. Mouse events always pass through; only
         // KeyboardInput is suppressed.
-        #[cfg(feature = "egui")]
+        #[cfg(oxideplay_egui)]
         let overlay_consumed = self
             .video
             .as_mut()
             .map(|v| v.overlay_on_event(&event))
             .unwrap_or(false);
-        #[cfg(not(feature = "egui"))]
+        #[cfg(not(oxideplay_egui))]
         let overlay_consumed = false;
 
         match event {
@@ -307,7 +307,7 @@ impl VideoEngine for WinitVideoEngine {
         }
         let mut events = std::mem::take(&mut self.app.pending);
         // Drain UI-emitted events (button clicks, slider changes).
-        #[cfg(feature = "egui")]
+        #[cfg(oxideplay_egui)]
         if let Some(v) = self.app.video.as_mut() {
             events.extend(v.overlay_take_events());
         }
@@ -315,7 +315,7 @@ impl VideoEngine for WinitVideoEngine {
     }
 
     fn set_overlay_state(&mut self, state: OverlayState) {
-        #[cfg(feature = "egui")]
+        #[cfg(oxideplay_egui)]
         {
             let paused = !state.playing;
             if let Some(v) = self.app.video.as_mut() {
@@ -331,7 +331,7 @@ impl VideoEngine for WinitVideoEngine {
                 }
             }
         }
-        #[cfg(not(feature = "egui"))]
+        #[cfg(not(oxideplay_egui))]
         let _ = state;
     }
 
