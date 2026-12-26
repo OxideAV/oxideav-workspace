@@ -18,6 +18,8 @@ pub mod hash_engines;
 #[cfg_attr(not(feature = "sysaudio"), allow(dead_code))]
 pub mod headphones_macos;
 #[cfg_attr(not(any(oxideplay_winit, feature = "sdl2")), allow(dead_code))]
+pub mod placement;
+#[cfg_attr(not(any(oxideplay_winit, feature = "sdl2")), allow(dead_code))]
 pub mod video_convert;
 
 #[cfg(feature = "sdl2")]
@@ -30,9 +32,15 @@ pub mod sdl2_root;
 pub mod sdl2_video;
 
 #[cfg(oxideplay_winit)]
+pub mod tone_map;
+#[cfg(oxideplay_winit)]
 pub mod winit_video;
 #[cfg(oxideplay_winit)]
 pub mod winit_vo;
+#[cfg(oxideplay_winit)]
+pub mod yuv_color;
+#[cfg(oxideplay_winit)]
+pub mod yuv_pass;
 
 // On-screen overlay UI. Built on egui + egui-wgpu, only meaningful
 // alongside the winit/wgpu video pipeline.

@@ -758,7 +758,8 @@ fn wait_for_started(
 }
 
 /// Pick `(sample_rate, channels, video_dims)` from the executor's
-/// declared streams. `want_video=false` collapses video_dims to None
+/// declared streams; `video_dims` is the size the video is shown at.
+/// `want_video=false` collapses video_dims to None
 /// so the driver builder skips the video backend entirely.
 fn derive_driver_params(
     streams: &[oxideav_core::StreamInfo],
@@ -775,7 +776,8 @@ fn derive_driver_params(
             }
             oxideav_core::MediaType::Video => {
                 if let (Some(w), Some(h)) = (s.params.width, s.params.height) {
-                    video_dims = Some((w, h));
+                    // The window is for the upright picture.
+                    video_dims = Some(s.params.display_size().unwrap_or((w, h)));
                 }
             }
             _ => {}

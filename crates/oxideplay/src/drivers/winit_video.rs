@@ -1,25 +1,25 @@
 //! wgpu-backed video renderer for the winit driver.
 //!
-//! Three `R8Unorm` textures for Y/U/V planes and a fragment shader
-//! that does BT.709 YUV→RGB conversion. The Y texture is full-size;
-//! U and V are half-size (4:2:0 chroma). The shader samples all three
-//! with linear filtering, handling the upsample for free.
+//! Owns the device and the window surface; the picture itself is drawn
+//! by [`YuvPass`] (plane upload, YUV → RGB, letterbox) and the egui
+//! overlay goes on top in a second pass.
 
 use std::sync::Arc;
 
-use crate::drivers::video_convert::to_yuv420p;
+use crate::drivers::placement::Placement;
 #[cfg(oxideplay_egui)]
 use crate::drivers::winit_overlay::OverlayUi;
-use oxideav_core::{CodecParameters, Error, PixelFormat, Result, VideoFrame};
+use crate::drivers::yuv_pass::{SourceShape, YuvPass, samples_deep_textures, wanted_features};
+use oxideav_core::{
+    CodecParameters, ColorSignal, Error, PixelFormat, Result, VideoFrame, VideoGeometry,
+};
 
 pub struct VideoRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     surface_cfg: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
-    bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    yuv: YuvPass,
     /// The window we render into. Kept so the overlay can ask for
     /// scale factor + winit input each frame.
     window: Arc<winit::window::Window>,
@@ -29,24 +29,11 @@ pub struct VideoRenderer {
     #[cfg(oxideplay_egui)]
     overlay: Option<OverlayUi>,
     /// Adapter-reported maximum texture dimension. Surface width/height
-    /// (and upload plane sizes) are clamped to this so that going
+    /// (and the picture textures) are clamped to this so that going
     /// fullscreen on a display larger than the GPU's limit — e.g.
     /// 4 K monitors with an adapter that reports 2048 — doesn't panic
     /// inside `surface.configure`.
     max_texture_dim: u32,
-    /// The current (Y-plane, i.e. frame) dimensions. Textures are
-    /// resized lazily when this changes.
-    dims: Option<(u32, u32)>,
-    textures: Option<YuvTextures>,
-    bind_group: Option<wgpu::BindGroup>,
-    /// Uniform buffer carrying the aspect-ratio letterbox scale + offset
-    /// that the shader uses to decide where the content rectangle sits
-    /// inside the surface.
-    uniform_buffer: wgpu::Buffer,
-    /// Whether we've already printed the "downscaling content" notice.
-    /// One-shot so we don't spam the log on every frame of e.g. an
-    /// 8 K source on a 4 K-limit adapter.
-    warned_downscale: bool,
     /// One-line description of the wgpu adapter + backend + surface
     /// format. Captured once at init so the startup banner can quote
     /// it without stashing the whole `AdapterInfo`.
@@ -54,16 +41,8 @@ pub struct VideoRenderer {
     /// Source-side video shape, cached from
     /// `set_source_video_params`. The frame itself no longer carries
     /// `format` / `width` / `height` — they live on the stream's
-    /// `CodecParameters`.
-    src_format: PixelFormat,
-    src_width: u32,
-    src_height: u32,
-}
-
-struct YuvTextures {
-    y: wgpu::Texture,
-    u: wgpu::Texture,
-    v: wgpu::Texture,
+    /// `CodecParameters`, like the colour signal and the geometry.
+    source: SourceShape,
 }
 
 impl VideoRenderer {
@@ -120,7 +99,7 @@ impl VideoRenderer {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("oxideplay-device"),
-                required_features: wgpu::Features::empty(),
+                required_features: wanted_features(&adapter),
                 required_limits: adapter_limits.clone(),
                 memory_hints: wgpu::MemoryHints::default(),
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -154,133 +133,11 @@ impl VideoRenderer {
         };
         surface.configure(&device, &surface_cfg);
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("yuv_to_rgb"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("yuv_to_rgb.wgsl").into()),
-        });
-
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("yuv-bgl"),
-            entries: &[
-                // Y
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                // U
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                // V
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                // sampler
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                // aspect-ratio uniform
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("yuv-pl"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("yuv-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("yuv-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-
-        // 16 bytes: one vec4<f32> aspect-ratio uniform.
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("yuv-uniform"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        // Default: no letterboxing (content fills the viewport). This
-        // gets overwritten on the first render call once we know the
-        // content dims.
-        queue.write_buffer(
-            &uniform_buffer,
-            0,
-            bytemuck::cast_slice(&[1.0_f32, 1.0, 0.0, 0.0]),
+        let yuv = YuvPass::new(
+            &device,
+            format,
+            max_texture_dim,
+            samples_deep_textures(&adapter),
         );
 
         let adapter_summary = format!(
@@ -298,45 +155,56 @@ impl VideoRenderer {
             queue,
             surface,
             surface_cfg,
-            pipeline,
-            bind_group_layout,
-            sampler,
+            yuv,
             window,
             #[cfg(oxideplay_egui)]
             overlay,
             max_texture_dim,
-            dims: None,
-            textures: None,
-            bind_group: None,
-            uniform_buffer,
-            warned_downscale: false,
             adapter_summary,
             // Defaults; overwritten by set_source_video_params before
             // the first render() call.
-            src_format: PixelFormat::Yuv420P,
-            src_width: 0,
-            src_height: 0,
+            source: SourceShape {
+                format: PixelFormat::Yuv420P,
+                width: 0,
+                height: 0,
+                signal: ColorSignal::unspecified(),
+                geometry: VideoGeometry::new(),
+            },
         })
     }
 
     /// Cache the stream-level source shape (off
-    /// [`CodecParameters`]) so `render()` and `prepare_planes()` know
-    /// what to pass to `oxideav_pixfmt::convert`. The frame itself no
-    /// longer carries these.
+    /// [`CodecParameters`]) so `render()` knows how to read the planes.
+    /// The frame itself no longer carries these.
     pub fn set_source_video_params(&mut self, params: &CodecParameters) {
         if let Some(f) = params.pixel_format {
-            self.src_format = f;
+            self.source.format = f;
         }
         if let Some(w) = params.width
             && w > 0
         {
-            self.src_width = w;
+            self.source.width = w;
         }
         if let Some(h) = params.height
             && h > 0
         {
-            self.src_height = h;
+            self.source.height = h;
         }
+        self.source.signal = params.color_signal;
+        self.source.geometry = params.geometry;
+    }
+
+    /// Size of the source once upright, in square pixels; `None` before
+    /// [`set_source_video_params`](Self::set_source_video_params) gave it
+    /// one.
+    pub fn display_size(&self) -> Option<(f64, f64)> {
+        let SourceShape {
+            width,
+            height,
+            geometry,
+            ..
+        } = self.source;
+        (width > 0 && height > 0).then(|| Placement::new(width, height, &geometry).size)
     }
 
     /// Push the latest player snapshot to the overlay UI.
@@ -379,91 +247,57 @@ impl VideoRenderer {
         self.surface.configure(&self.device, &self.surface_cfg);
     }
 
+    /// Show `frame`.
+    ///
+    /// The surface comes first: a window that is hidden, minimised or on
+    /// another Space hands out no texture, and planes written to the
+    /// queue without a submit would pile up in wgpu's staging memory for
+    /// as long as it stays so.
     pub fn render(&mut self, frame: &VideoFrame) -> Result<()> {
-        // Stream-level dims live on `src_*` (off CodecParameters), not
-        // on the frame.
-        let src_w = self.src_width;
-        let src_h = self.src_height;
-        let src_fmt = self.src_format;
-        if src_w == 0 || src_h == 0 {
+        let Some(target) = self.acquire()? else {
             return Ok(());
-        }
-
-        // If the source exceeds the adapter's texture limit, fall back
-        // to an integer-factor box downsample so we never hand wgpu a
-        // dimension it can't honour. Keeps the full content visible at
-        // reduced resolution instead of cropping or panicking.
-        let (y_data, u_data, v_data, plane_w, plane_h) = prepare_planes(
-            frame,
-            src_fmt,
-            src_w,
-            src_h,
-            self.max_texture_dim,
-            &mut self.warned_downscale,
-        );
-        if plane_w == 0 || plane_h == 0 {
-            return Ok(());
-        }
-
-        if self.dims != Some((plane_w, plane_h)) {
-            self.create_textures(plane_w, plane_h);
-            self.dims = Some((plane_w, plane_h));
-        }
-
-        self.upload_plane(PlaneKind::Y, plane_w, plane_h, &y_data);
-        self.upload_plane(PlaneKind::U, plane_w / 2, plane_h / 2, &u_data);
-        self.upload_plane(PlaneKind::V, plane_w / 2, plane_h / 2, &v_data);
-
-        // Update the letterbox uniform so the shader scales the content
-        // rectangle to fit the surface while preserving the source
-        // aspect ratio (pillar bars for wide content in a tall window,
-        // letter bars for tall content in a wide window). We use the
-        // SOURCE aspect (src_w / src_h) rather than the potentially
-        // downsampled plane_w/plane_h so the content isn't squashed
-        // when we've had to downsample to fit the texture limit.
-        let surface_aspect = self.surface_cfg.width as f32 / self.surface_cfg.height.max(1) as f32;
-        let content_aspect = src_w as f32 / src_h.max(1) as f32;
-        let (sx, sy, ox, oy) = if content_aspect > surface_aspect {
-            // Content is wider than surface — letterbox (black bars top/bottom).
-            let h_frac = surface_aspect / content_aspect;
-            let off_y = (1.0 - h_frac) * 0.5;
-            (1.0, 1.0 / h_frac, 0.0, off_y)
-        } else {
-            // Content is taller than surface (or matches) — pillarbox.
-            let w_frac = content_aspect / surface_aspect;
-            let off_x = (1.0 - w_frac) * 0.5;
-            (1.0 / w_frac, 1.0, off_x, 0.0)
         };
-        self.queue.write_buffer(
-            &self.uniform_buffer,
-            0,
-            bytemuck::cast_slice(&[sx, sy, ox, oy]),
-        );
+        self.yuv
+            .upload(&self.device, &self.queue, frame, self.source);
+        self.compose(target);
+        Ok(())
+    }
 
-        let frame_tex = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.surface_cfg);
-                match self.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(t)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-                    other => {
-                        return Err(Error::other(format!(
-                            "wgpu: reacquire surface texture: {other:?}"
-                        )));
-                    }
-                }
-            }
-            // Transient states — skip the frame, the next tick will retry.
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(Error::other("wgpu: surface texture validation error"));
-            }
-        };
-        let view = frame_tex
+    /// Show the last picture again, with the overlay in its current
+    /// state. Called while paused so the user can still interact with
+    /// the seek bar and other controls, and so a resize re-fits the
+    /// picture. The surface texture is a fresh one whose previous
+    /// contents are undefined, hence the full redraw.
+    #[cfg(oxideplay_egui)]
+    pub fn redraw(&mut self) -> Result<()> {
+        if let Some(target) = self.acquire()? {
+            self.compose(target);
+        }
+        Ok(())
+    }
+
+    /// The next surface texture; `None` when this frame should be
+    /// skipped (window hidden, or a transient timeout).
+    fn acquire(&mut self) -> Result<Option<wgpu::SurfaceTexture>> {
+        use wgpu::CurrentSurfaceTexture as Current;
+        let mut current = self.surface.get_current_texture();
+        if matches!(current, Current::Outdated | Current::Lost) {
+            self.surface.configure(&self.device, &self.surface_cfg);
+            current = self.surface.get_current_texture();
+        }
+        match current {
+            Current::Success(t) | Current::Suboptimal(t) => Ok(Some(t)),
+            Current::Timeout | Current::Occluded => Ok(None),
+            other => Err(Error::other(format!(
+                "wgpu: acquire surface texture: {other:?}"
+            ))),
+        }
+    }
+
+    /// Picture, then overlay, then present.
+    fn compose(&mut self, target: wgpu::SurfaceTexture) {
+        let screen_size = (self.surface_cfg.width, self.surface_cfg.height);
+        let view = target
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
@@ -471,36 +305,14 @@ impl VideoRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("yuv-encoder"),
             });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("yuv-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            if let Some(bg) = self.bind_group.as_ref() {
-                pass.set_bind_group(0, bg, &[]);
-                pass.draw(0..3, 0..1);
-            }
-        }
+        self.yuv.prepare(&self.queue, screen_size.0, screen_size.1);
+        self.yuv.draw(&mut encoder, &view);
 
         // Overlay paints into the same surface texture in a second
         // render pass with `LoadOp::Load` so the YUV output stays
         // intact underneath the egui meshes.
         #[cfg(oxideplay_egui)]
         if let Some(o) = self.overlay.as_mut() {
-            let screen_size = (self.surface_cfg.width, self.surface_cfg.height);
             o.paint(
                 &self.device,
                 &self.queue,
@@ -512,226 +324,6 @@ impl VideoRenderer {
         }
 
         self.queue.submit(Some(encoder.finish()));
-        frame_tex.present();
-        Ok(())
+        target.present();
     }
-
-    /// Render the overlay even if no new YUV frame arrived. Called
-    /// while paused so the user can still interact with the seek bar
-    /// and other controls — without this, the egui state would
-    /// stagnate and clicks would feel laggy.
-    #[cfg(oxideplay_egui)]
-    pub fn render_overlay_only(&mut self) -> Result<()> {
-        if self.overlay.is_none() {
-            return Ok(());
-        }
-        let frame_tex = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.surface_cfg);
-                match self.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(t)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-                    _ => return Ok(()),
-                }
-            }
-            _ => return Ok(()),
-        };
-        let view = frame_tex
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("overlay-only-encoder"),
-            });
-        // First clear to last frame's content; we don't actually have
-        // it cached, so paint over the existing surface contents using
-        // LoadOp::Load — egui's translucent gradients still work over
-        // whatever the GPU's surface holds. On many platforms this is
-        // the previously-presented frame.
-        if let Some(o) = self.overlay.as_mut() {
-            let screen_size = (self.surface_cfg.width, self.surface_cfg.height);
-            o.paint(
-                &self.device,
-                &self.queue,
-                &mut encoder,
-                &self.window,
-                &view,
-                screen_size,
-            );
-        }
-        self.queue.submit(Some(encoder.finish()));
-        frame_tex.present();
-        Ok(())
-    }
-
-    fn create_textures(&mut self, w: u32, h: u32) {
-        let y = self.make_plane_tex("y", w, h);
-        let u = self.make_plane_tex("u", w / 2, h / 2);
-        let v = self.make_plane_tex("v", w / 2, h / 2);
-        let y_view = y.create_view(&wgpu::TextureViewDescriptor::default());
-        let u_view = u.create_view(&wgpu::TextureViewDescriptor::default());
-        let v_view = v.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("yuv-bg"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&y_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&u_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&v_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: self.uniform_buffer.as_entire_binding(),
-                },
-            ],
-        });
-
-        self.textures = Some(YuvTextures { y, u, v });
-        self.bind_group = Some(bind_group);
-        // Views are only referenced during bind-group creation; the
-        // bind group holds its own references so we don't keep them.
-        drop((y_view, u_view, v_view));
-    }
-
-    fn make_plane_tex(&self, label: &str, w: u32, h: u32) -> wgpu::Texture {
-        self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: w.max(1),
-                height: h.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        })
-    }
-
-    fn upload_plane(&self, kind: PlaneKind, w: u32, h: u32, data: &[u8]) {
-        let Some(tex) = self.textures.as_ref() else {
-            return;
-        };
-        let target = match kind {
-            PlaneKind::Y => &tex.y,
-            PlaneKind::U => &tex.u,
-            PlaneKind::V => &tex.v,
-        };
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: target,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w),
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d {
-                width: w.max(1),
-                height: h.max(1),
-                depth_or_array_layers: 1,
-            },
-        );
-    }
-}
-
-enum PlaneKind {
-    Y,
-    U,
-    V,
-}
-
-/// Prepare YUV 4:2:0 planes sized to fit within `max_dim`. If the source
-/// frame is larger than the limit, box-downsample all three planes by an
-/// integer factor chosen so the largest dimension lands ≤ `max_dim`. The
-/// output width/height are rounded down to even so the chroma
-/// half-resolution math works.
-///
-/// `src_format` / `src_w` / `src_h` describe the upstream stream's
-/// shape (off `CodecParameters`) — the frame itself no longer carries
-/// them.
-fn prepare_planes(
-    frame: &VideoFrame,
-    src_format: PixelFormat,
-    src_w_in: u32,
-    src_h_in: u32,
-    max_dim: u32,
-    warned: &mut bool,
-) -> (Vec<u8>, Vec<u8>, Vec<u8>, u32, u32) {
-    let (mut y, mut u, mut v) = to_yuv420p(frame, src_format, src_w_in, src_h_in);
-    let mut w = src_w_in;
-    let mut h = src_h_in;
-    // Y is w×h, U/V are (w/2)×(h/2). `max_dim` caps the Y plane.
-    let longest = w.max(h);
-    if longest <= max_dim {
-        return (y, u, v, w, h);
-    }
-    // Smallest integer factor N such that ceil(longest / N) ≤ max_dim.
-    let scale = longest.div_ceil(max_dim).max(2);
-    let new_w = (w / scale) & !1;
-    let new_h = (h / scale) & !1;
-    if new_w == 0 || new_h == 0 {
-        return (Vec::new(), Vec::new(), Vec::new(), 0, 0);
-    }
-    if !*warned {
-        eprintln!(
-            "oxideplay: source {}×{} exceeds GPU max texture dim {}; \
-             downscaling to {}×{}",
-            w, h, max_dim, new_w, new_h
-        );
-        *warned = true;
-    }
-    y = box_downsample(&y, w as usize, h as usize, scale as usize);
-    u = box_downsample(&u, (w / 2) as usize, (h / 2) as usize, scale as usize);
-    v = box_downsample(&v, (w / 2) as usize, (h / 2) as usize, scale as usize);
-    w = new_w;
-    h = new_h;
-    (y, u, v, w, h)
-}
-
-/// Integer-factor box filter. Averages each `factor × factor` block of
-/// the input plane into one output byte.
-fn box_downsample(src: &[u8], src_w: usize, src_h: usize, factor: usize) -> Vec<u8> {
-    if factor <= 1 {
-        return src.to_vec();
-    }
-    let out_w = src_w / factor;
-    let out_h = src_h / factor;
-    let mut out = Vec::with_capacity(out_w * out_h);
-    for oy in 0..out_h {
-        for ox in 0..out_w {
-            let mut acc = 0u32;
-            for dy in 0..factor {
-                for dx in 0..factor {
-                    let sx = ox * factor + dx;
-                    let sy = oy * factor + dy;
-                    acc += src[sy * src_w + sx] as u32;
-                }
-            }
-            out.push((acc / (factor * factor) as u32) as u8);
-        }
-    }
-    out
 }

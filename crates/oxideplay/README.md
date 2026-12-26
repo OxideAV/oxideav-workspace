@@ -69,6 +69,36 @@ skipped and counted.
 
 Decoded pictures wait in a queue of at most 240 frames or 512 MiB.
 
+## Picture path (winit + wgpu)
+
+Planar YUV pictures go to the GPU as they leave the decoder: each plane
+is uploaded from the frame's own buffer at its own stride, 8-bit planes
+into `R8Unorm` textures and 10 / 12 / 16-bit ones into `R16Unorm` when
+the adapter can filter it. RGB, palette and semi-planar pictures, and
+those larger than the adapter's texture limit, are converted to 8-bit
+4:2:0 first.
+
+The shader applies the range and matrix the stream signals
+(`CodecParameters::color_signal`, or the frame's own record). What the
+stream leaves open is resolved as limited range (full for the `YuvJ*`
+labels) and BT.601 up to 1024 x 576, BT.709 above.
+
+The picture is shown the way `CodecParameters::geometry` says: the clean
+aperture is cut out, the pixel aspect ratio scales its width, and the
+display matrix turns or mirrors it. The window opens at that upright
+size, or at 90 % of what the monitor holds when the picture is larger.
+The overlay is drawn afterwards and stays upright. SDL2 does the same for
+quarter turns and mirrors.
+
+PQ and HLG pictures are tone-mapped to SDR BT.709 in the shader: the
+BT.2100 curve gives linear light, the primaries become those of BT.709,
+and SDR white stands for the 203 cd/m2 reference white of BT.2408.
+Highlights up to 1000 cd/m2 are rolled off with the BT.2390 EETF;
+anything brighter is white, because `CodecParameters` does not carry the
+mastering or content light level yet. SDR BT.2020 and P3-D65 only have
+their primaries converted, and other SDR pictures are left alone. SDL2
+does none of this.
+
 ## Seeking
 
 A seek starts playback at the time asked for. The demuxer can only land

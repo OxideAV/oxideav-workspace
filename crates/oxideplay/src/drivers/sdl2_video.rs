@@ -14,10 +14,11 @@ use std::ptr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxideav_core::{CodecParameters, Error, PixelFormat, Result, VideoFrame};
+use oxideav_core::{CodecParameters, Error, PixelFormat, Result, VideoFrame, VideoGeometry};
 
 use crate::driver::{PlayerEvent, SeekDir};
 use crate::drivers::engine::VideoEngine;
+use crate::drivers::placement::Placement;
 use crate::drivers::sdl2_loader::{self as ldr, SDL_Event, Sdl2Lib};
 use crate::drivers::sdl2_root::{self, SubsystemGuard};
 use crate::drivers::video_convert::to_yuv420p;
@@ -47,6 +48,7 @@ pub struct SdlVideoEngine {
     src_format: PixelFormat,
     src_width: u32,
     src_height: u32,
+    src_geometry: VideoGeometry,
 }
 
 // The raw pointers never leave this thread in the current player
@@ -97,6 +99,7 @@ impl SdlVideoEngine {
             src_format: PixelFormat::Yuv420P,
             src_width: w,
             src_height: h,
+            src_geometry: VideoGeometry::new(),
         })
     }
 
@@ -170,8 +173,8 @@ impl VideoEngine for SdlVideoEngine {
 
         let (yp_buf, up_buf, vp_buf) = to_yuv420p(frame, fmt, w, h);
         let yp = w as c_int;
-        let up = (w / 2) as c_int;
-        let vp = (w / 2) as c_int;
+        let up = w.div_ceil(2) as c_int;
+        let vp = up;
         if let Some(tb) = self.texture.as_ref() {
             let rc = unsafe {
                 (self.lib.SDL_UpdateYUVTexture)(
@@ -196,10 +199,18 @@ impl VideoEngine for SdlVideoEngine {
             unsafe {
                 (self.lib.SDL_GetRendererOutputSize)(self.renderer, &mut out_w, &mut out_h);
             }
-            let dst = fit_rect(w as i32, h as i32, out_w as i32, out_h as i32);
+            let blit = Blit::new(w, h, &self.src_geometry, out_w, out_h);
             unsafe {
                 (self.lib.SDL_RenderClear)(self.renderer);
-                (self.lib.SDL_RenderCopy)(self.renderer, tb.texture, ptr::null(), &dst as *const _);
+                (self.lib.SDL_RenderCopyEx)(
+                    self.renderer,
+                    tb.texture,
+                    &blit.src,
+                    &blit.dst,
+                    blit.angle,
+                    ptr::null(),
+                    blit.flip,
+                );
                 (self.lib.SDL_RenderPresent)(self.renderer);
             }
         }
@@ -255,6 +266,7 @@ impl VideoEngine for SdlVideoEngine {
         {
             self.src_height = h;
         }
+        self.src_geometry = params.geometry;
     }
 }
 
@@ -269,29 +281,53 @@ fn sdl_pixel_format(fmt: PixelFormat) -> u32 {
     }
 }
 
-fn fit_rect(src_w: i32, src_h: i32, dst_w: i32, dst_h: i32) -> ldr::SDL_Rect {
-    if src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 {
-        return ldr::SDL_Rect {
-            x: 0,
-            y: 0,
-            w: dst_w.max(0),
-            h: dst_h.max(0),
+/// Arguments of the `SDL_RenderCopyEx` that shows a picture upright.
+#[derive(Debug, PartialEq)]
+struct Blit {
+    /// Shown part of the picture, in whole samples.
+    src: ldr::SDL_Rect,
+    /// Where it goes before the turn; SDL turns it around its centre.
+    dst: ldr::SDL_Rect,
+    angle: f64,
+    flip: c_int,
+}
+
+impl Blit {
+    /// Fit a `w × h` picture into an `out_w × out_h` output. SDL mirrors,
+    /// then turns clockwise, like core's `DisplayOrientation`;
+    /// a matrix that is not one of its eight is ignored here.
+    fn new(w: u32, h: u32, geometry: &VideoGeometry, out_w: c_int, out_h: c_int) -> Self {
+        let turn = geometry.orientation().unwrap_or_default();
+        let upright = Placement::new(w, h, &geometry.with_orientation(turn));
+        let [left, top, width, height] = upright.crop;
+        let edge = |v: f64| v.round() as c_int;
+        let src = ldr::SDL_Rect {
+            x: edge(left),
+            y: edge(top),
+            w: (edge(left + width) - edge(left)).max(1),
+            h: (edge(top + height) - edge(top)).max(1),
         };
+        let zoom = (f64::from(out_w) / upright.size.0).min(f64::from(out_h) / upright.size.1);
+        let (mut dw, mut dh) = (edge(upright.size.0 * zoom), edge(upright.size.1 * zoom));
+        if turn.swaps_dimensions() {
+            (dw, dh) = (dh, dw);
+        }
+        Self {
+            src,
+            dst: ldr::SDL_Rect {
+                x: (out_w - dw) / 2,
+                y: (out_h - dh) / 2,
+                w: dw,
+                h: dh,
+            },
+            angle: f64::from(turn.degrees_cw()),
+            flip: if turn.is_mirrored() {
+                ldr::SDL_FLIP_HORIZONTAL
+            } else {
+                ldr::SDL_FLIP_NONE
+            },
+        }
     }
-    let src_ar = src_w as f64 / src_h as f64;
-    let dst_ar = dst_w as f64 / dst_h as f64;
-    let (w, h) = if src_ar > dst_ar {
-        let w = dst_w;
-        let h = (dst_w as f64 / src_ar).round() as i32;
-        (w, h)
-    } else {
-        let h = dst_h;
-        let w = (dst_h as f64 * src_ar).round() as i32;
-        (w, h)
-    };
-    let x = (dst_w - w) / 2;
-    let y = (dst_h - h) / 2;
-    ldr::SDL_Rect { x, y, w, h }
 }
 
 fn map_sdl_key(sym: i32, modmask: u16) -> Option<PlayerEvent> {
@@ -318,5 +354,73 @@ fn map_sdl_key(sym: i32, modmask: u16) -> Option<PlayerEvent> {
         x if x == ldr::SDLK_UP => Some(PlayerEvent::VolumeDelta(5)),
         x if x == ldr::SDLK_DOWN => Some(PlayerEvent::VolumeDelta(-5)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxideav_core::{CleanAperture, DisplayOrientation, Rational};
+
+    fn rect(x: c_int, y: c_int, w: c_int, h: c_int) -> ldr::SDL_Rect {
+        ldr::SDL_Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn the_picture_is_placed_upright_and_in_proportion() {
+        let open = VideoGeometry::new();
+        // (geometry, output, src, dst, angle, flip)
+        for (g, out, src, dst, angle, flip) in [
+            (
+                open,
+                (800, 360),
+                (0, 0, 640, 360),
+                (80, 0, 640, 360),
+                0.0,
+                0,
+            ),
+            // 360 × 640 once turned: 180 × 320 here, laid out unturned
+            // around the same centre.
+            (
+                open.with_orientation(DisplayOrientation::rotated_cw(1)),
+                (600, 320),
+                (0, 0, 640, 360),
+                (140, 70, 320, 180),
+                90.0,
+                0,
+            ),
+            (
+                open.with_orientation(DisplayOrientation::flipped_vertically()),
+                (640, 360),
+                (0, 0, 640, 360),
+                (0, 0, 640, 360),
+                180.0,
+                1,
+            ),
+            (
+                open.with_pixel_aspect(Rational::new(3, 2)),
+                (960, 400),
+                (0, 0, 640, 360),
+                (0, 20, 960, 360),
+                0.0,
+                0,
+            ),
+            (
+                open.with_clean_aperture(CleanAperture::from_crop(640, 360, 80, 4, 480, 352)),
+                (480, 352),
+                (80, 4, 480, 352),
+                (0, 0, 480, 352),
+                0.0,
+                0,
+            ),
+        ] {
+            let want = Blit {
+                src: rect(src.0, src.1, src.2, src.3),
+                dst: rect(dst.0, dst.1, dst.2, dst.3),
+                angle,
+                flip,
+            };
+            assert_eq!(Blit::new(640, 360, &g, out.0, out.1), want, "{g:?}");
+        }
     }
 }
