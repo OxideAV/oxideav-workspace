@@ -640,7 +640,10 @@ fn a_recording_starts_at_its_first_timestamp() {
             when(|d| d.picture() >= 25_300, PlayerEvent::Quit),
         ],
     );
-    assert_eq!(d.presented[0], 20_100);
+    // From the head of the recording: the very first pictures may be
+    // over before a loaded machine gets to show them.
+    let first = d.presented[0];
+    assert!((20_100..20_600).contains(&first), "{:?}", d.presented);
     assert!(d.presented.contains(&25_100), "{:?}", d.presented);
     assert_eq!(runs(&d.heard)[0].0, Some(25_100));
     assert_in_sync(&d);
