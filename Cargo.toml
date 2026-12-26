@@ -331,3 +331,6 @@ oxideav-vfw = { path = "crates/oxideav-vfw" }
 oxideav-bluray = { path = "crates/oxideav-bluray" }
 oxideav-mpegts = { path = "crates/oxideav-mpegts" }
 oxideav-aacs = { path = "crates/oxideav-aacs" }
+# Until rsurl 0.1.24 is published: its streaming BodyReader is Send from
+# this commit on, which the HTTP source driver needs.
+rsurl = { git = "https://github.com/KarpelesLab/rsurl", rev = "0c86fbc" }

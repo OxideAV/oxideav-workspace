@@ -16,14 +16,12 @@
 mod driver;
 mod drivers;
 mod engine;
-#[cfg(not(target_os = "fullrust"))]
 mod events;
 mod job_sink;
 mod media_controls;
 #[cfg(test)]
 mod stream_params_tests;
 mod timings;
-#[cfg(not(target_os = "fullrust"))]
 mod tui;
 mod viewer;
 
@@ -204,9 +202,8 @@ fn print_vo_help() {
         "  {:<10} pick the first compiled-in option that initialises",
         "auto"
     );
-    #[cfg(target_os = "fullrust")]
     println!("  {:<10} true-color terminal on stdout", "ansi");
-    #[cfg(feature = "winit")]
+    #[cfg(oxideplay_winit)]
     println!("  {:<10} winit windowing + wgpu YUV→RGB", "winit");
     #[cfg(feature = "sdl2")]
     println!("  {:<10} SDL2 video (libSDL2 via dlsym)", "sdl2");
@@ -224,8 +221,6 @@ fn print_vo_help() {
 #[allow(unused_mut)]
 fn print_ao_help() {
     println!("Audio outputs (--ao):");
-    #[cfg(target_os = "fullrust")]
-    println!("  {:<10} Linux OSS audio via /dev/dsp", "oss");
     println!("  {:<10} pick the first working audio backend", "auto");
     #[cfg(feature = "sysaudio")]
     println!(
@@ -319,21 +314,11 @@ fn select_video(
         return Ok(None);
     };
     match name {
-        #[cfg(target_os = "fullrust")]
-        "ansi" | "auto" => {
-            use std::io::IsTerminal;
-            if name == "auto" && !std::io::stdout().is_terminal() {
-                return Err(oxideav_core::Error::invalid(
-                    "video needs a terminal, --vo ansi, --vo hash or --vo none",
-                ));
-            }
-            Ok(Some(Box::new(drivers::fullrust::Terminal(
-                oxideav_pixfmt::FrameInfo::new(oxideav_core::PixelFormat::Yuv420P, dims.0, dims.1),
-            ))))
-        }
-        #[cfg(not(target_os = "fullrust"))]
+        "ansi" => Ok(Some(Box::new(drivers::ansi::Terminal(
+            oxideav_pixfmt::FrameInfo::new(oxideav_core::PixelFormat::Yuv420P, dims.0, dims.1),
+        )))),
         "auto" => auto_video(dims),
-        #[cfg(feature = "winit")]
+        #[cfg(oxideplay_winit)]
         "winit" => Ok(Some(Box::new(
             crate::drivers::winit_vo::WinitVideoEngine::new(Some(dims))?,
         ))),
@@ -363,14 +348,6 @@ fn select_audio(
         )));
     }
     match name {
-        #[cfg(target_os = "fullrust")]
-        "oss" | "auto" => {
-            let _ = policy;
-            Ok(Some(Box::new(drivers::fullrust::Oss::open(sr, ch).map_err(|e|
-                oxideav_core::Error::invalid(format!("/dev/dsp: {e}. For system audio use the desktop build, or select --ao none or --ao hash"))
-            )?)))
-        }
-        #[cfg(not(target_os = "fullrust"))]
         "auto" => auto_audio(sr, ch, policy),
         #[cfg(feature = "sysaudio")]
         "sysaudio" => Ok(Some(Box::new(
@@ -394,10 +371,9 @@ fn select_audio(
     }
 }
 
-#[cfg(not(target_os = "fullrust"))]
 #[allow(unused_variables)]
 fn auto_video(dims: (u32, u32)) -> oxideav_core::Result<Option<Box<dyn VideoEngine>>> {
-    #[cfg(feature = "winit")]
+    #[cfg(oxideplay_winit)]
     {
         if let Ok(v) = crate::drivers::winit_vo::WinitVideoEngine::new(Some(dims)) {
             return Ok(Some(Box::new(v)));
@@ -412,7 +388,6 @@ fn auto_video(dims: (u32, u32)) -> oxideav_core::Result<Option<Box<dyn VideoEngi
     Ok(None)
 }
 
-#[cfg(not(target_os = "fullrust"))]
 #[allow(unused_variables)]
 fn auto_audio(
     sr: u32,
@@ -436,27 +411,21 @@ fn auto_audio(
 }
 
 fn video_driver_list() -> &'static str {
-    #[cfg(target_os = "fullrust")]
-    return "auto, ansi, hash, null, none";
-    #[cfg(not(target_os = "fullrust"))]
-    match (cfg!(feature = "winit"), cfg!(feature = "sdl2")) {
-        (true, true) => "auto, winit, sdl2, null, none",
-        (true, false) => "auto, winit, null, none",
-        (false, true) => "auto, sdl2, null, none",
-        (false, false) => "auto, null, none",
+    match (cfg!(oxideplay_winit), cfg!(feature = "sdl2")) {
+        (true, true) => "auto, winit, sdl2, ansi, hash, null, none",
+        (true, false) => "auto, winit, ansi, hash, null, none",
+        (false, true) => "auto, sdl2, ansi, hash, null, none",
+        (false, false) => "auto, ansi, hash, null, none",
     }
 }
 
 #[allow(dead_code)]
 fn audio_driver_list() -> &'static str {
-    #[cfg(target_os = "fullrust")]
-    return "auto, oss, hash, null, none";
-    #[cfg(not(target_os = "fullrust"))]
     match (cfg!(feature = "sysaudio"), cfg!(feature = "sdl2")) {
-        (true, true) => "auto, sysaudio, sdl2, <any sysaudio driver name>, null, none",
-        (true, false) => "auto, sysaudio, <any sysaudio driver name>, null, none",
-        (false, true) => "auto, sdl2, null, none",
-        (false, false) => "auto, null, none",
+        (true, true) => "auto, sysaudio, sdl2, <any sysaudio driver name>, hash, null, none",
+        (true, false) => "auto, sysaudio, <any sysaudio driver name>, hash, null, none",
+        (false, true) => "auto, sdl2, hash, null, none",
+        (false, false) => "auto, hash, null, none",
     }
 }
 
@@ -600,7 +569,6 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     let duration = derive_duration(&streams);
 
     // Optional TUI guard.
-    #[cfg(not(target_os = "fullrust"))]
     let tui_guard = if tui::stdout_is_tty() {
         tui::TuiGuard::enter().ok()
     } else {
@@ -630,7 +598,6 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         rx,
         &streams,
         duration,
-        #[cfg(not(target_os = "fullrust"))]
         tui_guard,
         media_controls,
         track_info,

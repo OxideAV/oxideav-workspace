@@ -68,7 +68,6 @@ pub enum PlayerEvent {
 
 /// Direction for relative seeks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(target_os = "fullrust", allow(dead_code))]
 pub enum SeekDir {
     Forward,
     Back,

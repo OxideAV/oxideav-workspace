@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oxideav_core::{Error, Result};
-#[cfg(feature = "viewer-gpu")]
+#[cfg(oxideplay_viewer_gpu)]
 use oxideav_render::RenderOptions;
 use oxideav_render::RgbaImage;
 use winit::application::ApplicationHandler;
@@ -47,7 +47,7 @@ struct App {
 enum Current {
     None,
     Soft,
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     Gpu,
 }
 
@@ -66,18 +66,18 @@ struct Gfx {
     current: Current,
     adapter_summary: String,
     last_title: String,
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     gpu: oxideav_render_vulkan::GpuRenderer,
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     gpu_scene: Option<oxideav_render_vulkan::GpuScene>,
     /// Lazily created GPU path tracer on this device.
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     gpu_pt: super::gpu_pt::Slot,
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     adapter_info: wgpu::AdapterInfo,
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     resolver: Option<Arc<dyn oxideav_render::TextureResolver>>,
-    #[cfg(feature = "egui")]
+    #[cfg(oxideplay_egui)]
     hud: super::hud_egui::HudUi,
     window: Arc<Window>,
 }
@@ -134,7 +134,7 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, _el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        #[cfg(feature = "egui")]
+        #[cfg(oxideplay_egui)]
         if let Some(g) = self.gfx.as_mut() {
             g.hud.on_window_event(&g.window, &event);
         }
@@ -284,10 +284,10 @@ impl Gfx {
         )
         .to_lowercase();
 
-        #[cfg(feature = "egui")]
+        #[cfg(oxideplay_egui)]
         let hud = super::hud_egui::HudUi::new(&device, target_format, &window);
 
-        #[cfg(feature = "viewer-gpu")]
+        #[cfg(oxideplay_viewer_gpu)]
         let gpu = oxideav_render_vulkan::GpuRenderer::from_device(
             device.clone(),
             queue.clone(),
@@ -308,17 +308,17 @@ impl Gfx {
             current: Current::None,
             adapter_summary,
             last_title: String::new(),
-            #[cfg(feature = "viewer-gpu")]
+            #[cfg(oxideplay_viewer_gpu)]
             gpu,
-            #[cfg(feature = "viewer-gpu")]
+            #[cfg(oxideplay_viewer_gpu)]
             gpu_scene: None,
-            #[cfg(feature = "viewer-gpu")]
+            #[cfg(oxideplay_viewer_gpu)]
             gpu_pt: super::gpu_pt::Slot::Idle,
-            #[cfg(feature = "viewer-gpu")]
+            #[cfg(oxideplay_viewer_gpu)]
             adapter_info: info,
-            #[cfg(feature = "viewer-gpu")]
+            #[cfg(oxideplay_viewer_gpu)]
             resolver: None,
-            #[cfg(feature = "egui")]
+            #[cfg(oxideplay_egui)]
             hud,
             window,
         })
@@ -392,7 +392,7 @@ impl Gfx {
         Ok(())
     }
 
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     fn gpu_pt_poll(&mut self) -> super::gpu_pt::Status {
         self.gpu_pt.poll(
             &self.device,
@@ -402,7 +402,7 @@ impl Gfx {
         )
     }
 
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     fn gpu_pt_frame(
         &mut self,
         scene: &oxideav_mesh3d::Scene3D,
@@ -423,7 +423,7 @@ impl Gfx {
         Ok(progress)
     }
 
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     fn gpu_draw(&mut self, opts: &RenderOptions) -> Result<()> {
         let Some(scene) = self.gpu_scene.as_mut() else {
             return Err(Error::unsupported("viewer: no scene uploaded to the GPU"));
@@ -475,7 +475,7 @@ impl Gfx {
             _ => self.bind_group.as_ref(),
         };
         self.blit.encode(&mut encoder, &view, source);
-        #[cfg(feature = "egui")]
+        #[cfg(oxideplay_egui)]
         {
             let size = (self.surface_cfg.width, self.surface_cfg.height);
             self.hud.paint(
@@ -548,7 +548,7 @@ impl Frontend for WinitFrontend {
                 "winit+wgpu  {}  surface {:?}{}",
                 g.adapter_summary,
                 g.surface_cfg.format,
-                if cfg!(feature = "viewer-gpu") {
+                if cfg!(oxideplay_viewer_gpu) {
                     "  (gpu render: oxideav-render-vulkan)"
                 } else {
                     "  (software render only)"
@@ -558,7 +558,7 @@ impl Frontend for WinitFrontend {
         }
     }
 
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     fn set_texture_resolver(&mut self, resolver: Arc<dyn oxideav_render::TextureResolver>) {
         if let Some(g) = self.app.gfx.as_mut() {
             g.gpu.set_texture_resolver(resolver.clone());
@@ -569,12 +569,12 @@ impl Frontend for WinitFrontend {
         }
     }
 
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     fn gpu_pt_poll(&mut self) -> Option<super::gpu_pt::Status> {
         self.app.gfx.as_mut().map(|g| g.gpu_pt_poll())
     }
 
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     fn gpu_pt_frame(
         &mut self,
         scene: &oxideav_mesh3d::Scene3D,
@@ -587,12 +587,12 @@ impl Frontend for WinitFrontend {
         }
     }
 
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     fn gpu_adapter(&self) -> Option<String> {
         self.app.gfx.as_ref().map(|g| g.adapter_summary.clone())
     }
 
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     fn gpu_upload(
         &mut self,
         scene: &oxideav_mesh3d::Scene3D,
@@ -605,7 +605,7 @@ impl Frontend for WinitFrontend {
         Some(n)
     }
 
-    #[cfg(feature = "viewer-gpu")]
+    #[cfg(oxideplay_viewer_gpu)]
     fn gpu_draw(&mut self, opts: &RenderOptions) -> Result<()> {
         match self.app.gfx.as_mut() {
             Some(g) => g.gpu_draw(opts),

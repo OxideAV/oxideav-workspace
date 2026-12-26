@@ -1602,7 +1602,7 @@ fn cmd_dry_run(
 /// names, each pointing at the public `engine_info()` function that
 /// sibling crate already exposes.
 fn engine_for_impl(impl_name: &str) -> Option<(&'static str, oxideav_core::EngineProbeFn)> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "fullrust"))]
     {
         if impl_name.contains("nvdec") || impl_name.contains("nvenc") {
             return Some(("nvidia", oxideav_nvidia::engine_info));
@@ -1614,7 +1614,7 @@ fn engine_for_impl(impl_name: &str) -> Option<(&'static str, oxideav_core::Engin
             return Some(("vdpau", oxideav_vdpau::engine_info));
         }
     }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "fullrust", target_os = "windows"))]
     {
         if impl_name.contains("vulkan") {
             return Some(("vulkan-video", oxideav_vulkan_video::engine_info));

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use crate::drivers::placement::Placement;
-#[cfg(feature = "egui")]
+#[cfg(oxideplay_egui)]
 use crate::drivers::winit_overlay::OverlayUi;
 use crate::drivers::yuv_pass::{SourceShape, YuvPass, samples_deep_textures, wanted_features};
 use oxideav_core::{
@@ -26,7 +26,7 @@ pub struct VideoRenderer {
     /// On-screen UI overlay (egui + egui-wgpu). Painted after the
     /// YUV pass each frame. Only present when the `egui` cargo
     /// feature is on.
-    #[cfg(feature = "egui")]
+    #[cfg(oxideplay_egui)]
     overlay: Option<OverlayUi>,
     /// Adapter-reported maximum texture dimension. Surface width/height
     /// (and the picture textures) are clamped to this so that going
@@ -147,7 +147,7 @@ impl VideoRenderer {
 
         // Build the egui overlay against the same device + surface
         // format. Falls back to None if the egui feature is off.
-        #[cfg(feature = "egui")]
+        #[cfg(oxideplay_egui)]
         let overlay = Some(OverlayUi::new(&device, format, &window));
 
         Ok(Self {
@@ -157,7 +157,7 @@ impl VideoRenderer {
             surface_cfg,
             yuv,
             window,
-            #[cfg(feature = "egui")]
+            #[cfg(oxideplay_egui)]
             overlay,
             max_texture_dim,
             adapter_summary,
@@ -208,7 +208,7 @@ impl VideoRenderer {
     }
 
     /// Push the latest player snapshot to the overlay UI.
-    #[cfg(feature = "egui")]
+    #[cfg(oxideplay_egui)]
     pub fn set_overlay_state(&mut self, state: crate::driver::OverlayState) {
         if let Some(o) = self.overlay.as_mut() {
             o.set_state(state);
@@ -218,7 +218,7 @@ impl VideoRenderer {
     /// Forward a winit event to the overlay UI. Returns `true` when
     /// the overlay consumed the event (so the engine should suppress
     /// its own keybinding handling for this event).
-    #[cfg(feature = "egui")]
+    #[cfg(oxideplay_egui)]
     pub fn overlay_on_event(&mut self, event: &winit::event::WindowEvent) -> bool {
         match self.overlay.as_mut() {
             Some(o) => o.on_window_event(&self.window, event),
@@ -227,7 +227,7 @@ impl VideoRenderer {
     }
 
     /// Drain UI-emitted PlayerEvents (button clicks, slider changes).
-    #[cfg(feature = "egui")]
+    #[cfg(oxideplay_egui)]
     pub fn overlay_take_events(&mut self) -> Vec<crate::driver::PlayerEvent> {
         self.overlay
             .as_mut()
@@ -268,7 +268,7 @@ impl VideoRenderer {
     /// the seek bar and other controls, and so a resize re-fits the
     /// picture. The surface texture is a fresh one whose previous
     /// contents are undefined, hence the full redraw.
-    #[cfg(feature = "egui")]
+    #[cfg(oxideplay_egui)]
     pub fn redraw(&mut self) -> Result<()> {
         if let Some(target) = self.acquire()? {
             self.compose(target);
@@ -311,7 +311,7 @@ impl VideoRenderer {
         // Overlay paints into the same surface texture in a second
         // render pass with `LoadOp::Load` so the YUV output stays
         // intact underneath the egui meshes.
-        #[cfg(feature = "egui")]
+        #[cfg(oxideplay_egui)]
         if let Some(o) = self.overlay.as_mut() {
             o.paint(
                 &self.device,

@@ -148,7 +148,7 @@ impl Blit {
     }
 }
 
-#[cfg(all(test, feature = "viewer-gpu"))]
+#[cfg(all(test, oxideplay_viewer_gpu))]
 mod tests {
     use super::*;
     use crate::viewer::state::ViewerState;

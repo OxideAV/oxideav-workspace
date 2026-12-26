@@ -71,14 +71,22 @@ serde_json = "1"
 # the viewer can use their types directly.
 oxideav-mesh3d = { workspace = true }
 oxideav-render = { workspace = true }
+# Every codec, container and source driver, including the hardware
+# decoders, on every target.
+oxideav-meta = { workspace = true }
+# Runtime loading of libSDL2 and the macOS frameworks.
+dlsym = "0.2.1"
+oxideav-sysaudio = { workspace = true, optional = true }
+ringbuf = { version = "0.4", optional = true }
 
-# Optional deps, pulled in by the feature gates above.
+# winit and wgpu do not support fullrust as a platform. There the
+# `winit`, `egui` and `viewer-gpu` features build nothing (see build.rs)
+# and SDL2 provides the window.
+[target.'cfg(not(target_os = "fullrust"))'.dependencies]
 winit = { version = "0.30", optional = true }
 wgpu = { version = "29", optional = true }
-oxideav-sysaudio = { workspace = true, optional = true }
 bytemuck = { version = "1", optional = true, features = ["derive"] }
 pollster = { version = "0.4", optional = true }
-ringbuf = { version = "0.4", optional = true }
 # GPU 3D renderer (wgpu 29 — same copy as the winit video output).
 oxideav-render-vulkan = { workspace = true, optional = true }
 # egui overlay stack. 0.34.x is the line that depends on wgpu 29 +
@@ -89,17 +97,18 @@ egui = { version = "0.34", optional = true, default-features = false }
 egui-wgpu = { version = "0.34", optional = true, default-features = false, features = ["winit"] }
 egui-winit = { version = "0.34", optional = true, default-features = false, features = ["links"] }
 
-[target.'cfg(not(target_os = "fullrust"))'.dependencies]
-oxideav-meta = { workspace = true }
+# The Windows console keeps crossterm for the status line and keys.
+# Everywhere else the terminal is driven through oscall's termios.
+[target.'cfg(windows)'.dependencies]
 crossterm = "0.29"
-dlsym = "0.0.2"
 
-# Fullrust has no dynamic loader or system TLS provider. Keep the software
-# codecs and local sources without the Blu-ray and HTTP drivers.
-[target.'cfg(target_os = "fullrust")'.dependencies]
-oxideav-meta = { path = "../oxideav-meta", default-features = false, features = [
-    "audio", "video", "image", "assets", "subtitles", "3d", "source", "generator", "dvd",
-] }
+[target.'cfg(not(windows))'.dependencies]
+oscall = "0.1.11"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("fullrust"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(target_os, values("fullrust"))',
+    'cfg(oxideplay_winit)',
+    'cfg(oxideplay_egui)',
+    'cfg(oxideplay_viewer_gpu)',
+] }
