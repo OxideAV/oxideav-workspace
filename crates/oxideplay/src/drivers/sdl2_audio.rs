@@ -28,6 +28,8 @@ pub struct SdlAudioEngine {
     /// Bytes per output sample frame (channels * sizeof(f32) = ch * 4).
     bytes_per_frame: u32,
     output_channels: u16,
+    /// The buffer SDL hands to the device in one go.
+    buffer: Duration,
     /// Total bytes ever pushed to SDL via `SDL_QueueAudio`.
     total_queued_bytes: u64,
     volume: f32,
@@ -99,6 +101,9 @@ impl SdlAudioEngine {
             sample_rate,
             bytes_per_frame,
             output_channels: channels,
+            buffer: Duration::from_secs_f64(
+                f64::from(obtained.samples) / f64::from(sample_rate.max(1)),
+            ),
             total_queued_bytes: 0,
             volume: 1.0,
             paused: false,
@@ -203,15 +208,31 @@ impl AudioEngine for SdlAudioEngine {
         target.saturating_sub(self.audio_queue_len_samples())
     }
 
+    fn flush(&mut self) {
+        // Take the dropped bytes out of the total too, so the clock —
+        // queued minus pending — does not jump over them.
+        unsafe {
+            let pending = (self.lib.SDL_GetQueuedAudioSize)(self.dev);
+            (self.lib.SDL_ClearQueuedAudio)(self.dev);
+            self.total_queued_bytes = self.total_queued_bytes.saturating_sub(u64::from(pending));
+        }
+    }
+
+    fn latency(&self) -> Option<Duration> {
+        // SDL says nothing about the device. What is known is that a
+        // buffer leaves the queue as a whole when the one before it
+        // starts playing: at least that much is still to be heard.
+        Some(self.buffer)
+    }
+
     fn info(&self) -> String {
-        // SDL2 reports "how much is queued"; we can derive an
-        // estimate of latency at this instant but it's not a
-        // hardware property, just our own queue depth. Flag that
-        // clearly so users don't confuse it with e.g. PulseAudio's
-        // server-reported latency.
+        // Flag the partial latency clearly so users don't confuse it
+        // with e.g. PulseAudio's server-reported one.
         format!(
-            "sdl2 @ {} Hz {}ch f32 — latency: derived from SDL queue size (software-side only)",
-            self.sample_rate, self.output_channels
+            "sdl2 @ {} Hz {}ch f32 — latency: {} ms (SDL's own buffer only)",
+            self.sample_rate,
+            self.output_channels,
+            self.buffer.as_millis()
         )
     }
 

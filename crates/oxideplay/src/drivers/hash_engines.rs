@@ -209,6 +209,10 @@ impl AudioEngine for HashAudioEngine {
 
     fn set_volume(&mut self, _vol: f32) {}
 
+    fn drains_immediately(&self) -> bool {
+        true
+    }
+
     fn info(&self) -> String {
         format!(
             "hash (FNV-1a 64-bit) @ {} Hz {}ch — no device opened",

@@ -67,6 +67,11 @@ pub struct SysAudioEngine {
     #[allow(dead_code)]
     fallback_to_stereo: bool,
 
+    /// Ring slots written since the stream opened — monotonic.
+    slots_pushed: u64,
+    /// Value of `slots_pushed` at the last flush: the callback skips
+    /// every slot written before it.
+    discard_before: Arc<AtomicU64>,
     /// Samples per channel consumed by the device — monotonic.
     samples_played: Arc<AtomicU64>,
     /// 0.0..=1.0 volume, bit-packed so we can load/store without a mutex.
@@ -127,6 +132,29 @@ pub struct SysAudioEngine {
     src_format: oxideav_core::SampleFormat,
     src_channels: u16,
     src_sample_rate: u32,
+}
+
+/// The device callback's end of the ring.
+struct RingReader<C> {
+    consumer: C,
+    /// Slots taken out since the stream opened, played or skipped.
+    taken: u64,
+    discard_before: Arc<AtomicU64>,
+}
+
+impl<C: Consumer<Item = f32>> RingReader<C> {
+    /// Skip what a flush discarded, then fill `out` as far as the ring
+    /// goes. Returns the number of slots written.
+    fn read(&mut self, out: &mut [f32]) -> usize {
+        let stale = self
+            .discard_before
+            .load(Ordering::Acquire)
+            .saturating_sub(self.taken);
+        self.taken += self.consumer.skip(stale as usize) as u64;
+        let read = self.consumer.pop_slice(out);
+        self.taken += read as u64;
+        read
+    }
 }
 
 impl SysAudioEngine {
@@ -242,7 +270,7 @@ impl SysAudioEngine {
         // Size the ring for ~4 s worst-case at 192 kHz.
         let capacity = ((sample_rate.max(48_000) as usize) * channels as usize * 4).max(8192);
         let rb = HeapRb::<f32>::new(capacity);
-        let (producer, mut consumer) = rb.split();
+        let (producer, consumer) = rb.split();
 
         let samples_played = Arc::new(AtomicU64::new(0));
         let samples_played_cb = samples_played.clone();
@@ -251,11 +279,17 @@ impl SysAudioEngine {
         let callback_ran = Arc::new(AtomicBool::new(false));
         let callback_ran_cb = callback_ran.clone();
         let ch_cb = channels as usize;
+        let discard_before = Arc::new(AtomicU64::new(0));
+        let mut reader = RingReader {
+            consumer,
+            taken: 0,
+            discard_before: discard_before.clone(),
+        };
 
         let mut stream = sysaudio::open(driver, req, move |out, _info| {
             callback_ran_cb.store(true, Ordering::Relaxed);
             let v = f32::from_bits(volume_cb.load(Ordering::Relaxed));
-            let written = consumer.pop_slice(out);
+            let written = reader.read(out);
             for s in out[..written].iter_mut() {
                 *s *= v;
             }
@@ -290,6 +324,8 @@ impl SysAudioEngine {
             device_rate: fmt.sample_rate,
             device_channels: fmt.channels,
             fallback_to_stereo: false,
+            slots_pushed: 0,
+            discard_before,
             samples_played,
             volume,
             user_paused: false,
@@ -428,6 +464,7 @@ impl AudioEngine for SysAudioEngine {
         // A noisy stderr line is the cheapest way to make the next
         // back-pressure regression obvious instead of audible-only.
         let pushed = self.producer.push_slice(&buf);
+        self.slots_pushed += pushed as u64;
         if pushed < buf.len() {
             let dropped = buf.len() - pushed;
             eprintln!(
@@ -482,6 +519,22 @@ impl AudioEngine for SysAudioEngine {
         // pulling audio, the decoder channel fills, the decoder
         // blocks, and the demuxer naturally back-pressures.
         (self.producer.vacant_len() as u64) / self.device_channels.max(1) as u64
+    }
+
+    fn flush(&mut self) {
+        // The callback owns the read side of the ring, so it does the
+        // skipping. The mark is a position rather than a "clear" flag:
+        // audio queued after this call survives however late the
+        // callback runs.
+        self.discard_before
+            .store(self.slots_pushed, Ordering::Release);
+    }
+
+    fn finish_preroll(&mut self) {
+        if !self.preroll_done {
+            self.preroll_done = true;
+            self.apply_play_state();
+        }
     }
 
     fn latency(&self) -> Option<Duration> {
@@ -548,6 +601,7 @@ impl AudioEngine for SysAudioEngine {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn channels_are_no_longer_clamped_to_two() {
         // Just confirm the channel-count plumbing accepts >2. We can't
@@ -557,5 +611,32 @@ mod tests {
         let want = 6u16;
         let clamped = want.clamp(1, 8);
         assert_eq!(clamped, 6, "regression: stereo clamp restored");
+    }
+
+    /// A flush drops what was queued before it and nothing queued
+    /// after it, whenever the callback gets to run.
+    #[test]
+    fn flush_skips_only_what_was_queued_before_it() {
+        let (mut tx, consumer) = HeapRb::<f32>::new(16).split();
+        let discard_before = Arc::new(AtomicU64::new(0));
+        let mut reader = RingReader {
+            consumer,
+            taken: 0,
+            discard_before: discard_before.clone(),
+        };
+        let mut out = [0.0; 4];
+
+        tx.push_slice(&[1.0; 6]);
+        assert_eq!(reader.read(&mut out), 4);
+        // Six written so far: the two left are stale, the next four not.
+        discard_before.store(6, Ordering::Release);
+        tx.push_slice(&[2.0; 4]);
+        assert_eq!(reader.read(&mut out), 4);
+        assert_eq!(out, [2.0; 4]);
+        // The mark is spent, and an empty ring reads as empty.
+        assert_eq!(reader.read(&mut out), 0);
+        tx.push_slice(&[3.0; 2]);
+        assert_eq!(reader.read(&mut out), 2);
+        assert_eq!(out[..2], [3.0; 2]);
     }
 }

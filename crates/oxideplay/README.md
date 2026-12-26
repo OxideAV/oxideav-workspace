@@ -59,17 +59,60 @@ window / audio output); `--threads N` sets the budget explicitly
 An interactive terminal shows a one-line status bar. When stdout is
 piped, the player sends periodic progress messages to stderr.
 
-## Atomic seek anchoring
+### Errors
 
-When the user presses `←` / `→` (or drags the egui seek bar), the engine
-issues an `ExecutorHandle::seek(...)` and waits for the matching
-`BarrierKind::SeekFlush { landed_pts, time_base, .. }` from the
-pipeline. The clock origin is then re-anchored at exactly
-`landed_pts × time_base`, so the position display reads the new time
-the instant the barrier fires — no waiting for the first post-seek
-audio packet, no 50-200 ms guess offset between the video keyframe
-(≤ target) and the next audio packet (≥ target). Subsequent drift
-reflects only real-time elapsed since the seek.
+When the input cannot be read to its end (a truncated download, a disk
+or network error), what could be read is played. Then, or when nothing
+at all could be decoded of one of the tracks, a message on stderr says so
+and the exit status is 1. Other packets that cannot be decoded are
+skipped and counted.
+
+Decoded pictures wait in a queue of at most 240 frames or 512 MiB.
+
+## Seeking
+
+A seek starts playback at the time asked for. The demuxer can only land
+on a key frame, often seconds earlier, so the engine takes these steps:
+
+1. `ExecutorHandle::seek_with_generation(...)` is issued. From here on
+   the position display and the overlay show the target, and further key
+   presses count from it.
+2. Frames still in flight are dropped until the matching
+   `BarrierKind::SeekFlush` arrives; the audio queued from the old
+   position goes with it.
+3. Frames before the target are decoded and dropped. The old picture
+   stays up, and audio from the target on waits.
+4. Once the picture of the target is there it is shown, also while
+   paused, and the clock is anchored at the target.
+
+Seeking keeps working after the file has been read to its end, which on
+a short clip is almost at once.
+
+Only one seek is in flight at a time. While a key is held the newest
+target replaces the ones not issued yet, and a seek overtaken this way
+shows the picture it got to, if that is nearer to the new target than the
+one on screen.
+
+## Audio / video sync
+
+The clock is the number of samples the audio device has played, less the
+latency its backend reports (`oxideav_sysaudio::Stream::latency`; with
+SDL2 the size of SDL's own buffer). For that to be the stream's time,
+every audio frame is queued where its timestamp says:
+
+- a track that starts late and holes in it are filled with silence;
+- what comes twice is dropped, and so is what comes before 0, where
+  containers put the codec's priming samples;
+- offsets up to 40 ms while playing are left alone, as containers round
+  their timestamps;
+- timestamps a decoder makes up by counting samples are recognised and
+  replaced by a count from where the demuxer is;
+- a step of more than 10 s with no picture to go with it is a new
+  timeline, which the clock follows.
+
+Playback starts at the first timestamp of any track, which is shown as
+0. While there is no audio to play the clock follows the wall clock.
+`--ao hash` takes the frames as the decoder emits them, untrimmed.
 
 ## On-screen overlay (winit + wgpu)
 

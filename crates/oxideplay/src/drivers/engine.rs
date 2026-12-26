@@ -90,12 +90,24 @@ pub trait AudioEngine: Send {
     fn audio_headroom_samples(&self) -> u64 {
         u64::MAX
     }
-    /// Output-side latency reported by the backend, if available.
-    /// See `oxideav_sysaudio::Stream::latency` — over Bluetooth /
-    /// network sinks this matters for A/V sync compensation.
-    #[allow(dead_code)] // consumed once A/V-sync compensation lands in the sync layer
+    /// Drop what is queued but not played yet (a seek landed). Default
+    /// no-op, for engines that keep no queue.
+    fn flush(&mut self) {}
+    /// Play whatever is queued without waiting for more — the stream is
+    /// over, or shorter than the engine's start-up buffer.
+    fn finish_preroll(&mut self) {}
+    /// Output-side latency reported by the backend, if available: how
+    /// long after `master_clock_pos` has counted a sample it is heard.
+    /// See `oxideav_sysaudio::Stream::latency` — the player holds the
+    /// pictures back by it, which matters most over Bluetooth / network
+    /// sinks.
     fn latency(&self) -> Option<Duration> {
         None
+    }
+    /// True for engines that take the decoder's frames as they are, with
+    /// no regard to when they would be heard (`--ao hash`).
+    fn drains_immediately(&self) -> bool {
+        false
     }
     /// One-line human-readable description — driver name, device
     /// sample rate / channels / format, and a note on how the
@@ -220,6 +232,25 @@ impl OutputDriver for Composite {
             .unwrap_or(u64::MAX)
     }
 
+    fn flush_audio(&mut self) {
+        if let Some(a) = self.audio.as_mut() {
+            a.flush();
+        }
+    }
+
+    fn finish_audio_preroll(&mut self) {
+        if let Some(a) = self.audio.as_mut() {
+            a.finish_preroll();
+        }
+    }
+
+    fn audio_latency(&self) -> Duration {
+        self.audio
+            .as_ref()
+            .and_then(|a| a.latency())
+            .unwrap_or_default()
+    }
+
     fn engine_info(&self) -> (Option<String>, Option<String>) {
         (
             self.video.as_ref().map(|v| v.info()),
@@ -256,6 +287,10 @@ impl OutputDriver for Composite {
             .as_ref()
             .map(|v| v.drains_immediately())
             .unwrap_or(false)
+    }
+
+    fn audio_drains_immediately(&self) -> bool {
+        self.audio.as_ref().is_some_and(|a| a.drains_immediately())
     }
 }
 
