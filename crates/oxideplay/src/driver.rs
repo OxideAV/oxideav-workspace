@@ -115,6 +115,20 @@ pub trait OutputDriver {
         u64::MAX
     }
 
+    /// Drop the audio queued but not played yet. Called when a seek
+    /// lands: what is still in the queue belongs to the old position,
+    /// and playing it out would delay everything after it for good.
+    fn flush_audio(&mut self) {}
+
+    /// No more audio is coming for now: start playing what is queued
+    /// even if it is less than the backend likes to buffer first.
+    fn finish_audio_preroll(&mut self) {}
+
+    /// Time from a sample leaving the queue to it being heard.
+    fn audio_latency(&self) -> Duration {
+        Duration::ZERO
+    }
+
     /// Per-engine one-liner descriptions for the startup banner —
     /// `(video, audio)`. `None` on either side means that engine is
     /// disabled (e.g. `--vo null`). Default returns `(None, None)`;
@@ -162,6 +176,12 @@ pub trait OutputDriver {
     fn video_drains_immediately(&self) -> bool {
         false
     }
+
+    /// The same for audio (`--ao hash`): it takes the decoder's frames
+    /// as they are, nobody listens to their timing.
+    fn audio_drains_immediately(&self) -> bool {
+        false
+    }
 }
 
 /// Blanket impl so `Box<dyn OutputDriver>` can stand in for a concrete
@@ -193,6 +213,15 @@ impl<D: OutputDriver + ?Sized> OutputDriver for Box<D> {
     fn audio_headroom_samples(&self) -> u64 {
         (**self).audio_headroom_samples()
     }
+    fn flush_audio(&mut self) {
+        (**self).flush_audio()
+    }
+    fn finish_audio_preroll(&mut self) {
+        (**self).finish_audio_preroll()
+    }
+    fn audio_latency(&self) -> Duration {
+        (**self).audio_latency()
+    }
     fn engine_info(&self) -> (Option<String>, Option<String>) {
         (**self).engine_info()
     }
@@ -210,5 +239,8 @@ impl<D: OutputDriver + ?Sized> OutputDriver for Box<D> {
     }
     fn video_drains_immediately(&self) -> bool {
         (**self).video_drains_immediately()
+    }
+    fn audio_drains_immediately(&self) -> bool {
+        (**self).audio_drains_immediately()
     }
 }
