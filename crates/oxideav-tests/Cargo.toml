@@ -63,6 +63,11 @@ oxideav-bitstream = { workspace = true }
 # step, so the sample-exactness check re-runs that same converter.
 oxideav-pixfmt = { workspace = true }
 oxideav-source = { workspace = true }
+# HLS through the registries (`tests/container_hls.rs`): the wiring the
+# tools use (`../oxideav-cli/src/hls_input.rs`, included by path) names
+# the `hls` container's own API and the HTTP driver's one-shot `get`.
+oxideav-hls = { workspace = true }
+oxideav-http = { workspace = true }
 oxideav-basic = { workspace = true }
 oxideav-audio-filter = { workspace = true }
 oxideav-image-filter = { workspace = true }
@@ -103,3 +108,8 @@ oxideav-jpegxl = { workspace = true }
 oxideav-heif = { workspace = true }
 oxideav-mjpeg = { workspace = true }
 oxideav-png = { workspace = true }
+
+# `../oxideav-cli/src/hls_input.rs` is included by path and leaves the
+# HTTP driver out on fullrust.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("fullrust"))'] }

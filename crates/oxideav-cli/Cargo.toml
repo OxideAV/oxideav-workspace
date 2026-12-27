@@ -38,6 +38,9 @@ oxideav = { workspace = true }
 # rendering engine probe output, not just running a pipeline).
 oxideav-core = { workspace = true }
 oxideav-source = { workspace = true }
+# HLS inputs: `src/hls_input.rs` tells the `hls` container where its
+# playlist came from and what to fetch its segments with.
+oxideav-hls = { workspace = true }
 oxideav-rtmp = { workspace = true, optional = true }
 oxideav-cli-convert = { workspace = true, optional = true }
 clap = { workspace = true }
@@ -74,6 +77,8 @@ oxideav-pixfmt = { workspace = true }
 
 [target.'cfg(not(target_os = "fullrust"))'.dependencies]
 oxideav-meta = { workspace = true }
+# One plain GET per playlist, key and segment of an HLS input.
+oxideav-http = { workspace = true }
 
 # Fullrust has no dynamic loader or system TLS provider. Keep the software
 # codecs and local sources without the Blu-ray and HTTP drivers.

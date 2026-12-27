@@ -25,6 +25,7 @@ cargo run -p oxideplay -- --vo hash --ao hash file.mkv # headless: hash every fr
 cargo run -p oxideplay -- --hwaccel file.mp4           # hardware decoders first, for every codec
 cargo run -p oxideplay -- --no-hwaccel file.mp4        # pure-Rust decoders only
 cargo run -p oxideplay -- --surfaces=off file.mp4      # hardware pictures copied into memory
+cargo run -p oxideplay -- https://example.com/live/master.m3u8  # HLS, on disk or over HTTP
 ```
 
 Plain `oxideplay file` maps the first audio and the first video
@@ -45,6 +46,31 @@ queued; the hash sinks report it as `hash:vo-shape:` /
 Decoders run on every logical CPU but one (that core stays with the
 window / audio output); `--threads N` sets the budget explicitly
 (`1` = serial).
+
+### HLS
+
+An HTTP Live Streaming playlist plays like a file, from disk or over
+`http(s)://`, whether it is a Multivariant Playlist or a Media Playlist
+([`oxideav-hls`](https://github.com/OxideAV/oxideav-hls#readme)). It
+is recognised by its content as well as by the `.m3u8` extension.
+
+- **What is played**: the variant with the highest `BANDWIDTH` whose
+  `CODECS` this build can decode, and its default audio rendition
+  (interleaved with the video when it is a playlist of its own).
+  Segments are fragmented MP4, MPEG-2 transport streams or packed
+  audio; `AES-128` is decrypted. The variant does not change during
+  playback.
+- **Fetching**: one plain `GET` per playlist, key and segment, on a
+  thread of its own, one segment ahead of the one being decoded.
+  Redirects are followed.
+- **Seeking**: by time, as in a file. The demuxer goes to the start of
+  the segment holding the target — a key frame — and the steps under
+  [Seeking](#seeking) do the rest, so playback resumes at the target
+  and not at the segment boundary.
+- **Live**: a playlist without `EXT-X-ENDLIST` has no duration (the
+  position shows `/ ?`). Playback starts three target durations from
+  its end, or where `EXT-X-START` says; the playlist is reloaded as
+  segments run out and playback ends when the stream does.
 
 ### Hardware decoding
 

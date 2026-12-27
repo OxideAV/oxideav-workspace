@@ -58,6 +58,42 @@ at every budget. In a run with a video stream the video codecs get the
 whole budget and audio codecs run serial; for `run`, a job's own
 `threads` key is used when the flag is absent.
 
+### HLS inputs
+
+An HTTP Live Streaming playlist is an input like a file, on disk or
+over `http(s)://`: `probe`, `remux`, `transcode`, `convert` and the
+inputs of a `run` job take a Multivariant Playlist or a Media Playlist
+and read the presentation it describes
+([`oxideav-hls`](https://github.com/OxideAV/oxideav-hls#readme)). A
+playlist is recognised by its content (`#EXTM3U`) as well as by the
+`.m3u8` extension.
+
+```sh
+oxideav probe https://example.com/live/master.m3u8
+#   Format: hls
+#   Duration: 00:10:00.00
+#     Stream #0 [Video]  codec=h264  ...  video 1920x1080  [Yuv420P]
+#     Stream #1 [Audio]  codec=aac  ...  audio 2ch @ 48000 Hz
+oxideav remux https://example.com/vod/master.m3u8 episode.mkv   # packets copied
+oxideav transcode ladder/master.m3u8 out.mp4 --codec-video h264
+```
+
+- Segments are fragmented MP4, MPEG-2 transport streams or packed
+  audio; `AES-128` segments are decrypted (the key is fetched once).
+  `SAMPLE-AES` and other key formats are reported as unsupported.
+- Of a Multivariant Playlist, the variant with the highest `BANDWIDTH`
+  whose `CODECS` all have a decoder in this build is read, with its
+  default audio rendition. Variants nothing here can decode are never
+  fetched.
+- Over HTTP every playlist, key and segment is one plain `GET` (with a
+  `Range` field for `EXT-X-BYTERANGE` segments; a server that ignores
+  it is fine), so playlist and key endpoints that answer neither `HEAD`
+  nor range requests work. Redirects are followed, and the URIs inside
+  a redirected playlist are resolved against the place it was found.
+- A live playlist has no duration: `probe` prints none, and `remux` /
+  `transcode` follow it, reloading on the schedule of RFC 8216 §6.3.4,
+  until the playlist ends (`EXT-X-ENDLIST`).
+
 ### Images: HEIF / HEIC / AVIF
 
 `.heic` / `.heif` / `.heics` / `.avif` files resolve to the `heif`

@@ -71,6 +71,10 @@ viewer-gpu = ["winit", "dep:oxideav-render-vulkan"]
 oxideav = { workspace = true }
 oxideav-core = { workspace = true }
 oxideav-source = { workspace = true }
+# HLS inputs: `../oxideav-cli/src/hls_input.rs` tells the `hls`
+# container where its playlist came from and what to fetch its
+# segments with.
+oxideav-hls = { workspace = true }
 oxideav-pixfmt = { workspace = true }
 clap = { workspace = true }
 serde_json = "1"
@@ -91,6 +95,8 @@ ringbuf = { version = "0.4", optional = true }
 # `winit`, `egui` and `viewer-gpu` features build nothing (see build.rs)
 # and SDL2 provides the window.
 [target.'cfg(not(target_os = "fullrust"))'.dependencies]
+# One plain GET per playlist, key and segment of an HLS input.
+oxideav-http = { workspace = true }
 winit = { version = "0.30", optional = true }
 wgpu = { version = "29", optional = true }
 bytemuck = { version = "1", optional = true, features = ["derive"] }

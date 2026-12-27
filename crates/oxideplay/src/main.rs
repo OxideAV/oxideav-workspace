@@ -18,6 +18,9 @@ mod driver;
 mod drivers;
 mod engine;
 mod events;
+/// HLS inputs: shared with the `oxideav` command line.
+#[path = "../../oxideav-cli/src/hls_input.rs"]
+mod hls_input;
 mod hwaccel;
 mod job_sink;
 mod media_controls;
@@ -68,7 +71,10 @@ const FRAME_CAP: usize = 32;
 )]
 struct Cli {
     /// Input media URI: a local path, file:// URL, or http(s):// URL.
-    /// Not required when `--job` or `--inline` is given.
+    /// An HLS playlist (`.m3u8`, on disk or over HTTP) plays as the
+    /// presentation it describes; a live one has no duration and
+    /// starts near its end. Not required when `--job` or `--inline`
+    /// is given.
     #[arg(required_unless_present_any = ["job", "inline"])]
     input: Option<String>,
 
@@ -486,6 +492,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     if cli.dry_run {
         let mut registries = Registries::new();
         oxideav_meta::register_all(&mut registries);
+        hls_input::install(&mut registries);
         let input = cli
             .input
             .as_deref()
@@ -499,6 +506,10 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         &mut registries.codecs,
         hwaccel::HwAccel::from_flags(cli.hwaccel, cli.no_hwaccel),
     );
+    // HLS inputs: the playlist's own URI, a fetcher for its segments
+    // and the decodable codecs — for the opens below and for the
+    // executor's, which happen on its own threads.
+    hls_input::install(&mut registries);
 
     // Load or synthesise the job JSON. Plain playback emits a trivial
     // `@in → @display` graph so it goes through the same Executor
@@ -727,10 +738,11 @@ fn extract_track_info(
             };
         }
     };
-    let demuxer = match registries
-        .containers
-        .open_demuxer(&format, handle, &registries.codecs)
-    {
+    let demuxer = match hls_input::opening(input, || {
+        registries
+            .containers
+            .open_demuxer(&format, handle, &registries.codecs)
+    }) {
         Ok(d) => d,
         Err(_) => {
             return TrackInfo {
@@ -918,10 +930,12 @@ fn probe_streams(registries: &Registries, input: &str) -> Option<Vec<oxideav_cor
         .containers
         .probe_input(&mut *handle, ext.as_deref())
         .ok()?;
-    let demuxer = registries
-        .containers
-        .open_demuxer(&format, handle, &registries.codecs)
-        .ok()?;
+    let demuxer = hls_input::opening(input, || {
+        registries
+            .containers
+            .open_demuxer(&format, handle, &registries.codecs)
+    })
+    .ok()?;
     Some(demuxer.streams().to_vec())
 }
 
@@ -1122,9 +1136,11 @@ fn dry_run(
     let format = registries
         .containers
         .probe_input(&mut *handle, ext.as_deref())?;
-    let demuxer = registries
-        .containers
-        .open_demuxer(&format, handle, &registries.codecs)?;
+    let demuxer = hls_input::opening(input, || {
+        registries
+            .containers
+            .open_demuxer(&format, handle, &registries.codecs)
+    })?;
     println!("Input: {input}");
     println!("Format: {}", demuxer.format_name());
     let streams = demuxer.streams();

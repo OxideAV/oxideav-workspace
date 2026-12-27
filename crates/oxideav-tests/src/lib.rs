@@ -234,6 +234,8 @@ pub fn report(label: &str, rms: f64, psnr: f64, ours_len: usize, ref_len: usize)
 // first decoded `VideoFrame`, re-run the pipeline's pixel-format
 // converter, and compare planes.
 
+pub mod http_fixture;
+
 pub mod image {
     use std::path::{Path, PathBuf};
 

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 
+mod hls_input;
+
 #[derive(Parser)]
 #[command(
     name = "oxideav",
@@ -119,7 +121,9 @@ enum Command {
     List,
     /// Probe a media URI and print stream information.
     Probe {
-        /// Input URI: local path, file:// URL, or http(s):// URL.
+        /// Input URI: local path, file:// URL, or http(s):// URL. An HLS
+        /// playlist (`.m3u8`, on disk or over HTTP) is read as the
+        /// presentation it describes.
         input: String,
         /// Also decode every audio / video stream to the end and report
         /// what the decoders actually emit: frame counts, the output
@@ -133,7 +137,9 @@ enum Command {
     ///
     /// Only stream copy is supported for now; both sides must use the same codec.
     Remux {
-        /// Input URI: local path, file:// URL, or http(s):// URL.
+        /// Input URI: local path, file:// URL, or http(s):// URL. An HLS
+        /// playlist (`.m3u8`, on disk or over HTTP) is read as the
+        /// presentation it describes.
         input: String,
         output: PathBuf,
         /// Override the output container format. Defaults to file extension.
@@ -162,7 +168,9 @@ enum Command {
     ///   no encoder available are stream-copied; specifying a codec for
     ///   such a stream is a hard error.
     Transcode {
-        /// Input URI: local path, file:// URL, or http(s):// URL.
+        /// Input URI: local path, file:// URL, or http(s):// URL. An HLS
+        /// playlist (`.m3u8`, on disk or over HTTP) is read as the
+        /// presentation it describes.
         input: String,
         output: PathBuf,
         /// Override the output codec id for **all** streams (e.g.
@@ -342,6 +350,9 @@ fn main() -> ExitCode {
     {
         oxideav_rtmp::register(&mut registries.sources);
     }
+    // HLS inputs: the playlist's own URI, a fetcher for its segments
+    // and the decodable codecs, for every command that opens an input.
+    hls_input::install(&mut registries);
     // Backward-compat: keep a `sources` reference for sub-commands that
     // still take it explicitly. The unified `RuntimeContext` already
     // carries the same registry, so `&registries.sources` and `&sources`
@@ -652,7 +663,9 @@ fn cmd_probe(
     // sources we leave the size undetermined here (could surface from
     // Source::len() in a follow-up).
     let file_size = std::fs::metadata(input).map(|m| m.len()).unwrap_or(0);
-    let mut demuxer = reg.containers.open_demuxer(&format, file, &reg.codecs)?;
+    let mut demuxer = hls_input::opening(input, || {
+        reg.containers.open_demuxer(&format, file, &reg.codecs)
+    })?;
     println!("Input: {input}");
     println!("Format: {}", demuxer.format_name());
 
@@ -955,7 +968,9 @@ fn cmd_remux(
                 raw
             };
             let in_format = reg.containers.probe_input(&mut *handle, None)?;
-            cmd_remux_single(reg, input, &in_format, handle, output, format_override)
+            hls_input::opening(input, || {
+                cmd_remux_single(reg, input, &in_format, handle, output, format_override)
+            })
         }
         SourceOutput::MultiTitle(mt) => {
             cmd_remux_multi_title(reg, input, mt, output, format_override, buffer_bytes)
@@ -1133,7 +1148,9 @@ fn cmd_transcode(
         Some(f) => f.to_owned(),
         None => format_for_output_path(reg, output)?,
     };
-    let mut demuxer = reg.containers.open_demuxer(&in_format, fin, &reg.codecs)?;
+    let mut demuxer = hls_input::opening(input, || {
+        reg.containers.open_demuxer(&in_format, fin, &reg.codecs)
+    })?;
 
     // Streams the output container cannot hold (video into WAV / FLAC,
     // audio into Y4M, a second audio stream into a one-stream format)

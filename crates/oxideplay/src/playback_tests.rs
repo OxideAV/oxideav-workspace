@@ -219,6 +219,7 @@ fn play_late(
         let mut reg = Registries::new();
         oxideav_meta::register_all(&mut reg);
         test_media::register(&mut reg);
+        crate::hls_input::install(&mut reg);
         let job = Job::from_json(&job.to_string()).expect("job");
         let (tx, rx) = mpsc::sync_channel::<EngineMsg>(32);
         let handle = Executor::new(&job, &reg)
@@ -772,4 +773,65 @@ fn a_real_clip_seeks_after_it_is_read() {
     let back = d.presented.windows(2).position(|w| w[1] < w[0]).unwrap();
     assert_eq!(d.presented[back + 1], 10 * step, "{:?}", d.presented);
     assert_eq!(d.picture(), 24 * step);
+}
+
+/// The fragmented-MP4 ladder `oxideav-hls` vendors: four seconds, five
+/// pictures a second, one-second segments, the sound in a rendition of
+/// its own.
+fn hls_ladder() -> String {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../oxideav-hls/tests/fixtures/fmp4/master.m3u8")
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn an_hls_ladder_plays_to_its_last_picture() {
+    let ladder = hls_ladder();
+    let d = play(
+        job(Some(&ladder), Some(&ladder)),
+        None,
+        Duration::from_secs(30),
+    );
+    assert_eq!(d.presented.len(), 20, "{:?}", d.presented);
+    assert_ascending(&d.presented);
+    let step = d.presented[1] - d.presented[0];
+    assert_eq!(d.picture() - d.presented[0], 19 * step);
+    // Four seconds of sound, give or take the codec's priming.
+    let heard = d.heard.len() as f64 / f64::from(d.rate);
+    assert!((3.8..=4.2).contains(&heard), "{heard} s heard");
+}
+
+#[test]
+fn a_seek_in_an_hls_ladder_goes_to_the_segment_and_resumes_at_the_target() {
+    let ladder = hls_ladder();
+    // Two pictures in, jump to 2.5 s: inside the third segment.
+    let d = play_with(
+        job(Some(&ladder), Some(&ladder)),
+        vec![when(
+            |d| d.presented.len() >= 2,
+            PlayerEvent::SeekAbsolute(ms(2_500)),
+        )],
+        Duration::from_secs(30),
+    );
+    assert_eq!(d.flushed.len(), 1, "the seek landed");
+    let step = d.presented[1] - d.presented[0];
+    let jump = d
+        .presented
+        .windows(2)
+        .position(|w| w[1] - w[0] > step)
+        .expect("a jump forward");
+    let origin = d.presented[0];
+    // The picture shown after the jump is the one at the target
+    // (those from the start of the segment are decoded, not shown) …
+    let resumed = d.presented[jump + 1] - origin;
+    assert!(
+        (12 * step..=13 * step).contains(&resumed),
+        "resumed {resumed} with a step of {step}: {:?}",
+        d.presented
+    );
+    // … and playback goes on to the last one.
+    assert_ascending(&d.presented[jump + 1..]);
+    assert_eq!(d.picture() - origin, 19 * step);
 }
