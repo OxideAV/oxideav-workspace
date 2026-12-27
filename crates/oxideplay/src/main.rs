@@ -18,6 +18,7 @@ mod driver;
 mod drivers;
 mod engine;
 mod events;
+mod hwaccel;
 mod job_sink;
 mod media_controls;
 #[cfg(test)]
@@ -131,17 +132,32 @@ struct Cli {
     #[arg(long)]
     no_downmix: bool,
 
-    /// Prefer hardware decoders (VideoToolbox / Vulkan Video / VAAPI
-    /// …) over the pure-Rust ones. By default the pure-Rust decoder
-    /// is tried first and a hardware bridge is only a fallback for
-    /// codecs it does not implement; a bridge that cannot parse the
-    /// stream falls back to the next decoder instead of ending the
-    /// stream. Conflicts with `--no-hwaccel`.
-    #[arg(long, conflicts_with = "no_hwaccel")]
-    hwaccel: bool,
+    /// Which decoders go first. `auto` (the default): on macOS the
+    /// video chip for H.264, HEVC, VP9, ProRes and AV1 — VideoToolbox
+    /// is asked for hardware only, so a stream the chip does not take
+    /// goes to the pure-Rust decoder — and the pure-Rust decoders for
+    /// every other codec; elsewhere the same as `software-first`.
+    /// `on` (also a bare `--hwaccel`): hardware decoders (VideoToolbox
+    /// / Vulkan Video / VAAPI …) first for every codec. `off`:
+    /// pure-Rust decoders only. `software-first`: pure-Rust decoders
+    /// first, a hardware one only for a stream none of them takes. In
+    /// every mode but `off`, a decoder that refuses a stream hands it
+    /// to the next one from the first packet. Conflicts with
+    /// `--no-hwaccel`.
+    #[arg(
+        long,
+        value_name = "MODE",
+        value_enum,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "on",
+        conflicts_with = "no_hwaccel"
+    )]
+    hwaccel: Option<hwaccel::HwAccel>,
 
     /// Never use a hardware decoder, even for codecs that only a
-    /// hardware bridge implements on this platform.
+    /// hardware bridge implements on this platform. The same as
+    /// `--hwaccel=off`.
     #[arg(long)]
     no_hwaccel: bool,
 }
@@ -467,7 +483,10 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
 
     let mut registries = Registries::new();
     oxideav_meta::register_all(&mut registries);
-    let prefs = codec_preferences(&registries.codecs, cli.hwaccel, cli.no_hwaccel);
+    let prefs = hwaccel::codec_preferences(
+        &mut registries.codecs,
+        hwaccel::HwAccel::from_flags(cli.hwaccel, cli.no_hwaccel),
+    );
 
     // Load or synthesise the job JSON. Plain playback emits a trivial
     // `@in → @display` graph so it goes through the same Executor
@@ -834,13 +853,6 @@ fn print_status_block(
     }
 }
 
-/// Decoder-selection policy for playback. Pure-Rust decoders go
-/// first: every software implementation gets a priority boost that
-/// out-ranks any hardware bridge, so a bridge is only reached for a
-/// codec the library does not implement (and, through the pipeline's
-/// init-time fallback, when the software factory refuses the
-/// parameters). `--hwaccel` restores the registered priorities
-/// (hardware first); `--no-hwaccel` drops hardware impls entirely.
 /// The executor budget for playback: an explicit `--threads N`, else
 /// the job's `threads` key (`0` hands that choice to the executor),
 /// else every logical CPU but one — decoders get the rest of the
@@ -856,31 +868,6 @@ fn playback_threads(cli_threads: usize, job_threads: Option<usize>) -> usize {
         .threads
         .saturating_sub(1)
         .max(1)
-}
-
-pub(crate) fn codec_preferences(
-    codecs: &oxideav_core::CodecRegistry,
-    hwaccel: bool,
-    no_hwaccel: bool,
-) -> oxideav::pipeline::CodecPreferences {
-    let mut prefs = oxideav::pipeline::CodecPreferences {
-        no_hardware: no_hwaccel,
-        ..Default::default()
-    };
-    if !hwaccel && !no_hwaccel {
-        let mut sw: Vec<String> = codecs
-            .all_implementations()
-            .filter(|(_, i)| !i.caps.hardware_accelerated && i.make_decoder.is_some())
-            .map(|(_, i)| i.caps.implementation.clone())
-            .collect();
-        sw.sort();
-        sw.dedup();
-        prefs.prefer = sw;
-        // Registered priorities are ~10 (hardware) vs ~100 (software);
-        // the boost only has to exceed that span.
-        prefs.boost = 1_000_000;
-    }
-    prefs
 }
 
 /// Open the input through the demuxer registry and return its stream
@@ -1346,18 +1333,5 @@ mod cli_tests {
         ];
         let p = plan_playback(Some(&streams), &reg, true, false).unwrap();
         assert_eq!((p.audio, p.video), (Some(0), None));
-    }
-
-    #[test]
-    fn software_decoders_rank_ahead_of_hardware_by_default() {
-        let reg = registry_with(&["h264"]);
-        let prefs = codec_preferences(&reg, false, false);
-        assert!(prefs.prefer.iter().any(|n| n == "h264"));
-        assert!(prefs.boost > 100);
-        assert!(!prefs.no_hardware);
-        let hw = codec_preferences(&reg, true, false);
-        assert!(hw.prefer.is_empty());
-        let none = codec_preferences(&reg, false, true);
-        assert!(none.no_hardware);
     }
 }
