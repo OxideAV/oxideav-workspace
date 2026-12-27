@@ -166,7 +166,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -177,7 +177,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2753,7 +2753,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-cli-convert"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "indexmap",
  "oxideav-avif",
@@ -2797,7 +2797,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-core"
-version = "0.1.44"
+version = "0.1.45"
 dependencies = [
  "bytemuck",
  "criterion 0.5.1",
@@ -2931,7 +2931,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-generator"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -2943,7 +2943,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-gif"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3028,8 +3028,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxideav-hls"
+version = "0.0.1"
+dependencies = [
+ "oxideav-core",
+ "oxideav-mp4",
+ "oxideav-mpegts",
+ "oxideav-source",
+ "purecrypto",
+]
+
+[[package]]
 name = "oxideav-http"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "http",
  "oxideav-core",
@@ -3098,7 +3109,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-image"
-version = "0.0.9"
+version = "0.0.11"
 dependencies = [
  "oxideav-core",
  "oxideav-pixfmt",
@@ -3106,7 +3117,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-image-filter"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "oxideav-core",
  "oxideav-pixfmt",
@@ -3138,14 +3149,14 @@ dependencies = [
 
 [[package]]
 name = "oxideav-jpeg2000"
-version = "0.0.20"
+version = "0.0.21"
 dependencies = [
  "oxideav-core",
 ]
 
 [[package]]
 name = "oxideav-jpegxl"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "compcol 0.6.11",
  "oxideav-core",
@@ -3534,7 +3545,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-pipeline"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "criterion 0.5.1",
  "indexmap",
@@ -3550,7 +3561,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-pixfmt"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "criterion 0.8.2",
  "oxideav-core",
@@ -3558,7 +3569,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-png"
-version = "0.1.16"
+version = "0.1.18"
 dependencies = [
  "compcol 0.8.3",
  "criterion 0.5.1",
@@ -3906,7 +3917,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-videotoolbox"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "dlsym",
  "oxideav-bitstream",
@@ -3981,7 +3992,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-webp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -4018,6 +4029,8 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
+ "objc2 0.6.5",
+ "objc2-metal 0.3.2",
  "oscall",
  "oxideav",
  "oxideav-core",
@@ -4648,7 +4661,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

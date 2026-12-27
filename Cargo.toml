@@ -106,6 +106,7 @@ oxideav-avif = { path = "crates/oxideav-avif", version = "0.0" }
 oxideav-heif = { path = "crates/oxideav-heif", version = "0.0" }
 oxideav-source = { path = "crates/oxideav-source", version = ">=0.1.6, <0.3" }
 oxideav-http = { path = "crates/oxideav-http", version = "0.0" }
+oxideav-hls = { path = "crates/oxideav-hls", version = "0.0" }
 oxideav-sysaudio = { path = "crates/oxideav-sysaudio", version = ">=0.1.1, <0.3" }
 oxideav-bmp = { path = "crates/oxideav-bmp", version = ">=0.1.9, <0.3" }
 oxideav-pbm = { path = "crates/oxideav-pbm", version = "0.0" }
@@ -272,6 +273,7 @@ oxideav-avif = { path = "crates/oxideav-avif" }
 oxideav-heif = { path = "crates/oxideav-heif" }
 oxideav-source = { path = "crates/oxideav-source" }
 oxideav-http = { path = "crates/oxideav-http" }
+oxideav-hls = { path = "crates/oxideav-hls" }
 oxideav-sysaudio = { path = "crates/oxideav-sysaudio" }
 oxideav-bmp = { path = "crates/oxideav-bmp" }
 oxideav-pbm = { path = "crates/oxideav-pbm" }
