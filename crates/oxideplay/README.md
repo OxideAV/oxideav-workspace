@@ -22,7 +22,8 @@ cargo run -p oxideplay -- path/to/file.flac
 cargo run -p oxideplay -- --dry-run path/to/file.mp4   # probe & exit
 cargo run -p oxideplay -- --no-video path/to/file.mp4  # audio only
 cargo run -p oxideplay -- --vo hash --ao hash file.mkv # headless: hash every frame / sample
-cargo run -p oxideplay -- --hwaccel file.mp4           # prefer hardware decoders
+cargo run -p oxideplay -- --hwaccel file.mp4           # hardware decoders first, for every codec
+cargo run -p oxideplay -- --no-hwaccel file.mp4        # pure-Rust decoders only
 ```
 
 Plain `oxideplay file` maps the first audio and the first video
@@ -30,9 +31,8 @@ stream the registry can decode and nothing else: timecode, chapter,
 subtitle and other data tracks are never sent to a decoder, and a
 video track without a decoder is skipped with a note while the audio
 still plays (`--vo none` / `--ao none` / `--no-video` drop a kind
-explicitly). Pure-Rust decoders are tried before hardware bridges;
-`--hwaccel` restores the hardware-first order and `--no-hwaccel`
-keeps hardware out. `--vo hash --ao hash` opens no device and prints
+explicitly). Which decoder gets a stream is described under
+[Hardware decoding](#hardware-decoding). `--vo hash --ao hash` opens no device and prints
 an FNV-1a digest plus the frame / sample count at exit — the sinks
 the playback corpus in `crates/oxideav-tests/corpus/` drives.
 A mid-stream shape change (picture size / pixel format, sample rate /
@@ -44,6 +44,54 @@ queued; the hash sinks report it as `hash:vo-shape:` /
 Decoders run on every logical CPU but one (that core stays with the
 window / audio output); `--threads N` sets the budget explicitly
 (`1` = serial).
+
+### Hardware decoding
+
+`--hwaccel=MODE` sets the order decoders are tried in:
+
+| Mode | Order |
+| --- | --- |
+| `auto` (default) | macOS: the video chip first for H.264, HEVC, VP9, ProRes and AV1, pure-Rust decoders first for every other codec. Other systems: the same as `software-first`. |
+| `on`, or `--hwaccel` alone | Hardware decoders (VideoToolbox, Vulkan Video, VAAPI ...) first for every codec they register, pure-Rust decoders behind them. |
+| `off`, or `--no-hwaccel` | Pure-Rust decoders only. |
+| `software-first` | Pure-Rust decoders first; a hardware decoder only for a stream none of them takes. The default before `auto` existed. |
+
+`hardware-first` and `software-only` are accepted for `on` and `off`.
+A value needs the `=`: `--hwaccel file.mp4` is `--hwaccel=on` and an
+input.
+
+In every mode but `off` a decoder that refuses a stream, when it is
+built or on any packet before its first picture, hands the packets it
+was given to the next decoder in the order, so playback still starts at
+the first picture of the file.
+
+Under `auto` on macOS, VideoToolbox is asked for a session that requires
+hardware (`options["hardware"] = "require"` of `oxideav-videotoolbox`).
+It then decodes on the chip or refuses: interlaced H.264, AV1 on a Mac
+without an AV1 decoder and profiles the chip does not have go to the
+pure-Rust decoder, never to the system's software decoders. `on` leaves
+that choice to VideoToolbox, as before. MPEG-2, MPEG-4 part 2, MJPEG
+and VVC start with the pure-Rust decoder in `auto`.
+
+Processor time (user + system, whole process) of
+`oxideplay --vo hash --ao none` on 10 s of 30 fps video, Apple M5 Max,
+with the picture digest equal in the two columns:
+
+| Clip | `software-first` | `auto` |
+| --- | --- | --- |
+| H.264 1920 x 1080 | 5.00 s | 0.94 s |
+| H.264 3840 x 2160 | 20.31 s | 3.75 s |
+| HEVC 1920 x 1080 | 4.60 s | 1.01 s |
+| HEVC 3840 x 2160 | 16.58 s | 3.78 s |
+
+Most of what is left under `auto` is the digest itself, and the time
+VideoToolbox's own service spends is not part of these figures.
+
+On the same machine the chip's pictures were also those of the pure-Rust
+decoders for 10-bit and 4:4:4 H.264, 10-bit HEVC, VP9 and AV1. ProRes is
+the exception: of a 10-bit 4:2:2 clip the chip returns 10-bit pictures
+and the pure-Rust decoder 8-bit ones; rounded to 8 bits, 1.1 % of the
+chip's samples differ from it, by 1.
 
 ### Desktop keyboard controls
 
