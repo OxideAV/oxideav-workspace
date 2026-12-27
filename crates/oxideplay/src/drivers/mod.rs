@@ -31,6 +31,8 @@ pub mod sdl2_root;
 #[cfg(feature = "sdl2")]
 pub mod sdl2_video;
 
+#[cfg(all(oxideplay_winit, target_os = "macos"))]
+pub mod metal_surface;
 #[cfg(oxideplay_winit)]
 pub mod tone_map;
 #[cfg(oxideplay_winit)]

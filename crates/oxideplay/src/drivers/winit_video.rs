@@ -6,12 +6,14 @@
 
 use std::sync::Arc;
 
+use crate::driver::Shown;
 use crate::drivers::placement::Placement;
 #[cfg(oxideplay_egui)]
 use crate::drivers::winit_overlay::OverlayUi;
 use crate::drivers::yuv_pass::{SourceShape, YuvPass, samples_deep_textures, wanted_features};
 use oxideav_core::{
-    CodecParameters, ColorSignal, Error, PixelFormat, Result, VideoFrame, VideoGeometry,
+    CodecParameters, ColorSignal, Error, PixelFormat, Result, SurfaceFrame, SurfaceKind,
+    VideoFrame, VideoGeometry,
 };
 
 pub struct VideoRenderer {
@@ -43,6 +45,9 @@ pub struct VideoRenderer {
     /// `format` / `width` / `height` — they live on the stream's
     /// `CodecParameters`, like the colour signal and the geometry.
     source: SourceShape,
+    /// One-shot guard of the "surface read back" notice.
+    #[cfg(target_os = "macos")]
+    warned_read_back: bool,
 }
 
 impl VideoRenderer {
@@ -170,7 +175,57 @@ impl VideoRenderer {
                 signal: ColorSignal::unspecified(),
                 geometry: VideoGeometry::new(),
             },
+            #[cfg(target_os = "macos")]
+            warned_read_back: false,
         })
+    }
+
+    /// The kinds of surface picture [`render_surface`](Self::render_surface)
+    /// draws from the decoder's own buffer: on macOS a VideoToolbox
+    /// pixel buffer, when wgpu draws with Metal. None anywhere else.
+    pub fn accepted_surfaces(&self) -> Vec<SurfaceKind> {
+        #[cfg(target_os = "macos")]
+        {
+            use crate::drivers::metal_surface::{CV_PIXEL_BUFFER, draws_in_place};
+            if draws_in_place(&self.device, CV_PIXEL_BUFFER) {
+                return vec![CV_PIXEL_BUFFER];
+            }
+        }
+        Vec::new()
+    }
+
+    /// Show a picture that is still in the decoder's buffer: bound as
+    /// textures where that is possible, read back into memory and
+    /// uploaded like any other frame where it is not. `None` when the
+    /// window takes no picture right now.
+    pub fn render_surface(&mut self, surface: &SurfaceFrame) -> Result<Option<Shown>> {
+        let Some(target) = self.acquire()? else {
+            return Ok(None);
+        };
+        #[cfg(target_os = "macos")]
+        match crate::drivers::metal_surface::import(
+            &self.device,
+            surface,
+            self.source,
+            self.yuv.deep_textures(),
+        ) {
+            Ok(picture) => {
+                self.yuv
+                    .show_biplanar(&self.device, &self.queue, picture, self.source);
+                self.compose(target);
+                return Ok(Some(Shown::InPlace));
+            }
+            Err(why) if !self.warned_read_back => {
+                eprintln!("oxideplay: pictures are copied out of the decoder's buffers: {why}");
+                self.warned_read_back = true;
+            }
+            Err(_) => {}
+        }
+        let frame = surface.to_video_frame()?;
+        self.yuv
+            .upload(&self.device, &self.queue, &frame, self.source);
+        self.compose(target);
+        Ok(Some(Shown::Copied))
     }
 
     /// Cache the stream-level source shape (off

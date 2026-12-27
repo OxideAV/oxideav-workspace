@@ -26,6 +26,9 @@ mod playback_tests;
 #[cfg(test)]
 mod stream_params_tests;
 #[cfg(test)]
+mod surface_tests;
+mod surfaces;
+#[cfg(test)]
 mod test_media;
 mod timings;
 mod tui;
@@ -160,6 +163,15 @@ struct Cli {
     /// `--hwaccel=off`.
     #[arg(long)]
     no_hwaccel: bool,
+
+    /// Where a hardware decoder's pictures live until they are shown.
+    /// `auto` (the default): in the decoder's own buffers wherever the
+    /// video output can draw them from there — on macOS a VideoToolbox
+    /// picture is bound as Metal textures by the winit output, with no
+    /// copy; every other output and decoder gets pictures in memory.
+    /// `off`: every picture is copied into memory by its decoder.
+    #[arg(long, value_name = "MODE", value_enum, default_value = "auto")]
+    surfaces: surfaces::Surfaces,
 }
 
 fn main() -> ExitCode {
@@ -549,7 +561,13 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
 
     // Set up the executor → engine channel + the sink.
     let (tx, rx) = mpsc::sync_channel::<EngineMsg>(FRAME_CAP);
-    let sink = Box::new(ChannelSink::new(tx));
+    // The decoders are built before the window is: what the sink asks
+    // them for goes by the video output named on the command line.
+    let asked_surfaces =
+        surfaces::requested(cli.surfaces, if want_video { &cli.vo } else { "null" });
+    let surface_gate = surfaces::Gate::new(surfaces::CHANNEL_SURFACES);
+    let sink =
+        Box::new(ChannelSink::new(tx).with_surfaces(asked_surfaces.clone(), surface_gate.clone()));
 
     // Spawn the executor on a background thread. From now on, the
     // engine drives — driver lifetime stays on the main thread (winit
@@ -588,6 +606,14 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
 
     // Print stream summary on stderr (TUI owns stdout).
     print_status_block(&streams, driver.engine_info());
+    // Only where there is something to say: a video output that could
+    // be handed the decoders' buffers on this system.
+    if want_video && !surfaces::requested(surfaces::Surfaces::Auto, &cli.vo).is_empty() {
+        eprintln!(
+            "  surfaces: {}",
+            surfaces::describe(cli.surfaces, &asked_surfaces, &driver.accepted_surfaces())
+        );
+    }
 
     // Compute total duration if the source advertised one. Only the
     // container knows: the executor describes its output streams, whose
@@ -628,6 +654,9 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         media_controls,
         track_info,
     );
+    if !asked_surfaces.is_empty() {
+        engine = engine.with_surface_gate(surface_gate);
+    }
     if cli.mute {
         engine.set_muted(true);
     }

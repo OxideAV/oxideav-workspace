@@ -3,12 +3,20 @@
 //! A `.script` file is a JSON [`Script`]; the container and the two
 //! codecs registered here turn it into packets and frames through the
 //! real executor. Time is in milliseconds throughout. A picture is 2×2
-//! grey. A sample's value is its own time in the track (plus one from 0
+//! grey, as light as its number in the track. A sample's value is its own time in the track (plus one from 0
 //! on, as 0 is silence), so what the device plays tells when it was meant
 //! to be heard. Like real codecs, the video one refuses to start anywhere
 //! but on a key frame.
+//!
+//! Asked for [`SCRIPT_BUFFER`] surfaces, the video decoder hands out
+//! each picture as a buffer of its own instead, and a [`Ledger`] keeps
+//! count of the buffers that are out.
 
+use std::any::Any;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use oxideav::Registries;
@@ -16,8 +24,8 @@ use oxideav_core::packet::PacketFlags;
 use oxideav_core::registry::CodecInfo;
 use oxideav_core::{
     AudioFrame, CodecCapabilities, CodecId, CodecParameters, CodecResolver, Decoder, Demuxer,
-    Error, Frame, Packet, PixelFormat, ReadSeek, Result, SampleFormat, StreamInfo, TimeBase,
-    VideoFrame, VideoPlane,
+    Error, Frame, Packet, PixelFormat, ReadSeek, Result, SampleFormat, StreamInfo, SurfaceBuffer,
+    SurfaceFrame, SurfaceKind, TimeBase, VideoFrame, VideoPlane,
 };
 
 pub const RATE: u32 = 8_000;
@@ -41,6 +49,81 @@ pub struct Script {
     pub broken_from: Option<i64>,
     /// The decoder refuses the audio from this timestamp on.
     pub garbled_from: Option<i64>,
+    /// The ledger of the video decoder's buffers (see [`ledger`]) and
+    /// the bytes each one says it pins.
+    pub buffers: Option<(u64, usize)>,
+}
+
+/// The surface kind of the script video decoder.
+pub const SCRIPT_BUFFER: SurfaceKind = SurfaceKind::new("script-buffer");
+
+/// What became of the buffers a script video decoder handed out.
+#[derive(Default)]
+pub struct Ledger {
+    /// Buffers handed out so far.
+    pub created: usize,
+    /// Timestamps of the ones not given back yet.
+    pub live: BTreeSet<i64>,
+    /// Most that were out at a time.
+    pub peak: usize,
+    /// Pictures read back out of a buffer.
+    pub read_backs: usize,
+}
+
+/// A ledger of its own for a test: its number, for [`Script::buffers`],
+/// and the ledger.
+pub fn new_ledger() -> (u64, Arc<Mutex<Ledger>>) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    (id, ledger(id))
+}
+
+fn ledger(id: u64) -> Arc<Mutex<Ledger>> {
+    static LEDGERS: Mutex<Option<HashMap<u64, Arc<Mutex<Ledger>>>>> = Mutex::new(None);
+    let mut all = LEDGERS.lock().unwrap();
+    all.get_or_insert_default().entry(id).or_default().clone()
+}
+
+/// The bytes of the picture at `pts`.
+pub fn picture_bytes(pts: i64) -> Vec<u8> {
+    vec![pts.div_euclid(PICTURE) as u8; 4]
+}
+
+struct Buffer {
+    pts: i64,
+    pinned: usize,
+    ledger: Arc<Mutex<Ledger>>,
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        self.ledger.lock().unwrap().live.remove(&self.pts);
+    }
+}
+
+impl SurfaceBuffer for Buffer {
+    fn kind(&self) -> SurfaceKind {
+        SCRIPT_BUFFER
+    }
+    fn raw_handle(&self) -> *mut std::ffi::c_void {
+        std::ptr::null_mut()
+    }
+    fn read_back(&self) -> Result<VideoFrame> {
+        self.ledger.lock().unwrap().read_backs += 1;
+        Ok(VideoFrame {
+            pts: None,
+            planes: vec![VideoPlane {
+                stride: 2,
+                data: picture_bytes(self.pts),
+            }],
+        })
+    }
+    fn pinned_bytes(&self) -> usize {
+        self.pinned
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 impl Script {
@@ -56,6 +139,7 @@ impl Script {
             self.broken_from,
             self.garbled_from,
             self.video_first,
+            self.buffers,
         ]);
         std::fs::write(&path, json.to_string()).expect("write script");
         path.to_str().unwrap().to_owned()
@@ -75,6 +159,7 @@ impl Script {
             broken_from: json[4].as_i64(),
             garbled_from: json[5].as_i64(),
             video_first: json[6].as_bool().unwrap_or(false),
+            buffers: (|| Some((json[7][0].as_u64()?, json[7][1].as_u64()? as usize)))(),
         })
     }
 }
@@ -151,7 +236,12 @@ fn open(mut input: Box<dyn ReadSeek>, _: &dyn CodecResolver) -> Result<Box<dyn D
     for video in [script.video_first, !script.video_first] {
         if let (true, Some((first, count))) = (video, script.video) {
             let id = CodecId::new("script_video");
-            let index = stream(CodecParameters::video(id), first + count * PICTURE);
+            let mut params = CodecParameters::video(id);
+            if let Some((ledger, pinned)) = script.buffers {
+                params.options.insert("ledger", ledger.to_string());
+                params.options.insert("pinned", pinned.to_string());
+            }
+            let index = stream(params, first + count * PICTURE);
             let cost = script.picture_cost.to_le_bytes().to_vec();
             for n in 0..count {
                 let key = n % script.gop.max(1) == 0;
@@ -227,11 +317,33 @@ impl Decoder for Codec {
             }
             let cost = u64::from_le_bytes(p.data[..].try_into().unwrap());
             std::thread::sleep(Duration::from_micros(cost));
+            let pts = p.pts.unwrap();
+            let number = |key| self.params.options.get(key)?.parse::<u64>().ok();
+            if self.params.accepts_surface(SCRIPT_BUFFER)
+                && let Some(id) = number("ledger")
+            {
+                let ledger = ledger(id);
+                {
+                    let mut l = ledger.lock().unwrap();
+                    l.created += 1;
+                    l.live.insert(pts);
+                    l.peak = l.peak.max(l.live.len());
+                }
+                let buffer = Buffer {
+                    pts,
+                    pinned: number("pinned").unwrap_or(0) as usize,
+                    ledger,
+                };
+                self.out = Some(Frame::Surface(
+                    SurfaceFrame::new(buffer).with_pts(Some(pts)),
+                ));
+                return Ok(());
+            }
             self.out = Some(Frame::Video(VideoFrame {
                 pts: p.pts,
                 planes: vec![VideoPlane {
                     stride: 2,
-                    data: vec![0; 4],
+                    data: picture_bytes(pts),
                 }],
             }));
             return Ok(());

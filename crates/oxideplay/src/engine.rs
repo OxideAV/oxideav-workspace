@@ -37,12 +37,13 @@ use std::time::{Duration, Instant};
 
 use oxideav::pipeline::{BarrierKind, ExecutorHandle, FailureStage};
 use oxideav_core::{
-    AudioFrame, CodecParameters, Error, Frame, MediaType, Result, StreamInfo, VideoFrame,
+    AudioFrame, CodecParameters, Error, Frame, MediaType, Result, StreamInfo, SurfaceKind,
 };
 
 use crate::audio_sync::{self, DRIFT_TOLERANCE, Fit, FrameClock, START_TOLERANCE};
-use crate::driver::{OutputDriver, OverlayState, PlayerEvent, SeekDir};
+use crate::driver::{OutputDriver, OverlayState, PlayerEvent, SeekDir, Shown};
 use crate::media_controls::{MediaCommand, MediaControls, PlaybackState, TrackInfo};
+use crate::surfaces::{Gate, GateKeeper, Picture, VideoPath};
 use crate::timings;
 use crate::tui;
 
@@ -55,6 +56,8 @@ const VIDEO_QUEUE_MAX_FRAMES: usize = 240;
 /// Memory the queued pictures may take: 240 frames are 0.7 GB at 1080p
 /// but 6 GB of 10-bit 4K, and a hardware decoder fills whatever it is
 /// given. 512 MiB is 172 frames of 1080p, 43 of 4K and 21 of 10-bit 4K.
+/// A picture left in its decoder's buffer counts with the size of that
+/// buffer: holding it costs the decoder as much.
 const VIDEO_QUEUE_MAX_BYTES: usize = 512 << 20;
 
 /// Frames always allowed, whatever their size.
@@ -151,6 +154,15 @@ pub struct PlayerEngine {
     /// A video shape change announced but not yet attached to a frame
     /// (the next video frame to arrive takes it).
     pending_video_params: Option<CodecParameters>,
+    /// The surface kinds the driver draws from the decoder's buffer. A
+    /// surface of any other kind is read back as it arrives.
+    driver_surfaces: Vec<SurfaceKind>,
+    /// The engine's end of the bound on surfaces in `frames_rx`.
+    surface_gate: Option<GateKeeper>,
+    /// How the pictures get to the screen, once one has arrived.
+    video_path: Option<VideoPath>,
+    /// The driver read the last surface it was shown back into memory.
+    driver_copies: bool,
     /// Stream time of the first sample queued since the clock was last
     /// anchored.
     clock_origin: Duration,
@@ -289,6 +301,8 @@ impl PlayerEngine {
             driver.set_source_video_params(&s.params);
         }
 
+        let driver_surfaces = driver.accepted_surfaces();
+
         Self {
             driver,
             exec_handle,
@@ -298,6 +312,10 @@ impl PlayerEngine {
             audio_rate,
             video_queue: VecDeque::new(),
             pending_video_params: None,
+            driver_surfaces,
+            surface_gate: None,
+            video_path: None,
+            driver_copies: false,
             clock_origin: Duration::ZERO,
             clock_baseline_samples: 0,
             clock_floor: Duration::ZERO,
@@ -335,6 +353,13 @@ impl PlayerEngine {
             last_pushed_state: None,
             media_controls_pending_track: true,
         }
+    }
+
+    /// The sink was told to send surface pictures and holds the other
+    /// end of `gate`: every one that arrives frees a slot of it.
+    pub fn with_surface_gate(mut self, gate: std::sync::Arc<Gate>) -> Self {
+        self.surface_gate = Some(GateKeeper(gate));
+        self
     }
 
     pub fn set_muted(&mut self, muted: bool) {
@@ -571,7 +596,9 @@ impl PlayerEngine {
             .last_audio_end
             .max(to_duration(end.unwrap_or_default()));
         let end = end.saturating_sub(self.file_start);
-        // A sink blocked on a full channel would never come back.
+        // A sink blocked on a full channel would never come back, nor
+        // one waiting for a surface to leave it.
+        drop(self.surface_gate.take());
         drop(self.frames_rx);
         let stats = match self.exec_handle.stop_reporting() {
             Ok(stats) => stats,
@@ -664,12 +691,24 @@ impl PlayerEngine {
     }
 
     fn current_video_queue_cap(&self) -> usize {
-        let frame_bytes = self.video_queue.back().map_or(0, |q| {
-            q.frame.planes.iter().map(|p| p.data.len()).sum::<usize>()
-        });
+        let frame_bytes = self
+            .video_queue
+            .back()
+            .map_or(0, |q| q.picture.bytes(|| self.picture_bytes_estimate()));
         let audio_short = self.audio_stream.is_some()
             && self.driver.audio_queue_len_samples() < u64::from(self.audio_rate) / 2;
         Self::video_queue_cap(frame_bytes, audio_short)
+    }
+
+    /// What a picture of the video stream takes, when nothing better is
+    /// known: three bytes a pixel, which covers 4:2:0 up to 16 bits.
+    fn picture_bytes_estimate(&self) -> usize {
+        self.video_stream.as_ref().map_or(0, |s| {
+            let side = |v: Option<u32>| v.unwrap_or(0) as usize;
+            side(s.params.width)
+                .saturating_mul(side(s.params.height))
+                .saturating_mul(3)
+        })
     }
 
     /// Hand the clock over when the audio cannot drive it.
@@ -704,7 +743,7 @@ impl PlayerEngine {
     /// Is so much video waiting that audio should have come by now?
     fn video_runs_ahead(&self) -> bool {
         let at = |q: Option<&QueuedVideo>| {
-            Self::frame_time(self.video_stream.as_ref(), q?.frame.pts).map(to_duration)
+            Self::frame_time(self.video_stream.as_ref(), q?.picture.pts()).map(to_duration)
         };
         let ahead = at(self.video_queue.back()).unwrap_or_default();
         let from = at(self.video_queue.front()).unwrap_or_default();
@@ -777,6 +816,12 @@ impl PlayerEngine {
                     self.on_stream_params(*params);
                 }
                 EngineMsg::Frame { kind: _, frame } => {
+                    if frame.is_surface()
+                        && let Some(gate) = &self.surface_gate
+                    {
+                        // Out of the channel, whatever becomes of it.
+                        gate.0.release();
+                    }
                     if self.awaiting_barrier() {
                         // Pre-barrier payload — drop it.
                         continue;
@@ -804,7 +849,35 @@ impl PlayerEngine {
                             // reorder timestamps either. Both the
                             // real-time path and the hash sink can just
                             // append in arrival order now.
-                            self.queue_video(vf)?;
+                            self.note_video_path(VideoPath::Memory);
+                            self.queue_video(Picture::Memory(vf))?;
+                        }
+                        Frame::Surface(s) => {
+                            self.seen_video = true;
+                            if let Some(p) = s.pts {
+                                self.last_video_pts = Some(p);
+                            }
+                            let kind = s.kind();
+                            if !self.driver_surfaces.contains(&kind) {
+                                // A window that was not up when the
+                                // engine was built may be by now.
+                                self.driver_surfaces = self.driver.accepted_surfaces();
+                            }
+                            if self.driver_surfaces.contains(&kind) {
+                                self.note_video_path(match self.driver_copies {
+                                    true => VideoPath::ReadBack(kind),
+                                    false => VideoPath::InPlace(kind),
+                                });
+                                self.queue_video(Picture::Surface(s))?;
+                            } else {
+                                self.note_video_path(VideoPath::ReadBack(kind));
+                                // Not a kind the driver draws: the
+                                // picture is shown from memory, and the
+                                // decoder gets its buffer back now.
+                                let frame = s.to_video_frame()?;
+                                drop(s);
+                                self.queue_video(Picture::Memory(frame))?;
+                            }
                         }
                         _ => {}
                     }
@@ -961,7 +1034,7 @@ impl PlayerEngine {
                 let picture = self
                     .video_queue
                     .front()
-                    .map_or(self.last_video_pts, |q| q.frame.pts);
+                    .map_or(self.last_video_pts, |q| q.picture.pts());
                 match Self::frame_time(self.video_stream.as_ref(), picture) {
                     Some(at) if at + 1.0 < start => {
                         Fit::Pad(to_duration(start).saturating_sub(end))
@@ -1024,9 +1097,9 @@ impl PlayerEngine {
         self.held_audio.push_back(HeldAudio::Frame(af, start));
     }
 
-    fn queue_video(&mut self, frame: VideoFrame) -> Result<()> {
+    fn queue_video(&mut self, picture: Picture) -> Result<()> {
         let queued = QueuedVideo {
-            frame,
+            picture,
             params: self.pending_video_params.take(),
         };
         if let Some(cue) = self.cue.as_mut() {
@@ -1044,7 +1117,7 @@ impl PlayerEngine {
             }
             // The picture of the target is the last one that starts at
             // or before it, so the newest candidate replaces the others.
-            let at = Self::frame_time(self.video_stream.as_ref(), queued.frame.pts);
+            let at = Self::frame_time(self.video_stream.as_ref(), queued.picture.pts());
             if let Some(target) = cue.target
                 && at.is_none_or(|at| at <= (target + PTS_SLACK).as_secs_f64())
             {
@@ -1063,7 +1136,7 @@ impl PlayerEngine {
             Some((at - target.as_secs_f64()).abs())
         };
         let shown = distance(self.last_video_presented_pts);
-        let got = distance(self.video_queue.back().and_then(|q| q.frame.pts));
+        let got = distance(self.video_queue.back().and_then(|q| q.picture.pts()));
         if shown.is_none_or(|shown| got.is_none_or(|got| got < shown)) {
             self.drain_video_queue()?;
         }
@@ -1082,7 +1155,7 @@ impl PlayerEngine {
         });
         let picture = video.is_none()
             || self.video_queue.back().is_some_and(|q| {
-                match (Self::frame_time(video, q.frame.pts), cue.target) {
+                match (Self::frame_time(video, q.picture.pts()), cue.target) {
                     (Some(at), Some(target)) => {
                         at >= target.saturating_sub(PTS_SLACK).as_secs_f64()
                     }
@@ -1106,7 +1179,7 @@ impl PlayerEngine {
         }
         let start = cue.target.unwrap_or_else(|| {
             // Timestamps below 0 are not meant to be presented.
-            let picture = self.video_queue.front().and_then(|q| q.frame.pts);
+            let picture = self.video_queue.front().and_then(|q| q.picture.pts());
             let picture = Self::frame_time(video, picture).unwrap_or(f64::INFINITY);
             let sound = first_sound.flatten().unwrap_or(f64::INFINITY);
             to_duration(sound.min(picture))
@@ -1146,10 +1219,10 @@ impl PlayerEngine {
         // deadline-driven sleep to wake us right before each frame's
         // target; if we're behind, the late-frame trim drops the stale
         // ones rather than dumping them all on the GPU at once.
-        let Some(vf) = self.video_queue.front().map(|q| &q.frame) else {
+        let Some(pts) = self.video_queue.front().map(|q| q.picture.pts()) else {
             return Ok(());
         };
-        let pts_secs = match (vf.pts, video_tb) {
+        let pts_secs = match (pts, video_tb) {
             (Some(p), Some(tb)) => tb.seconds_of(p),
             _ => 0.0,
         };
@@ -1165,9 +1238,45 @@ impl PlayerEngine {
         Ok(())
     }
 
-    fn present(&mut self, vf: &VideoFrame) -> Result<()> {
-        self.last_video_presented_pts = vf.pts;
-        self.driver.present_video(vf)
+    fn present(&mut self, q: &QueuedVideo) -> Result<()> {
+        self.last_video_presented_pts = q.picture.pts();
+        match &q.picture {
+            Picture::Memory(frame) => self.driver.present_video(frame)?,
+            Picture::Surface(surface) => {
+                // A driver that asked may still have to copy one (a
+                // buffer layout it cannot bind).
+                let kind = surface.kind();
+                if let Some(shown) = self.driver.present_surface(surface)? {
+                    self.driver_copies = shown == Shown::Copied;
+                    self.note_video_path(match shown {
+                        Shown::InPlace => VideoPath::InPlace(kind),
+                        Shown::Copied => VideoPath::ReadBack(kind),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Say, once per change, how the pictures get to the screen: when
+    /// the first one arrives, and again should the driver end up taking
+    /// them another way. Nothing is said when no surface was asked for:
+    /// there is only one way then.
+    fn note_video_path(&mut self, path: VideoPath) {
+        if self.video_path == Some(path) {
+            return;
+        }
+        self.video_path = Some(path);
+        if self.surface_gate.is_none() {
+            return;
+        }
+        if self.tui_guard.is_some() {
+            // The terminal is in raw mode and its last row is the status
+            // line: take that row, and leave it to be drawn again.
+            eprint!("\r\x1b[2Koxideplay: video path: {path}\r\n");
+        } else {
+            eprintln!("oxideplay: video path: {path}");
+        }
     }
 
     /// Fold a mid-stream shape change into the engine.
@@ -1228,12 +1337,12 @@ impl PlayerEngine {
 
     /// Take the next queued video frame, re-planning the driver first
     /// when it is the first frame of a new shape.
-    fn pop_video(&mut self) -> Option<VideoFrame> {
-        let q = self.video_queue.pop_front()?;
-        if let Some(p) = q.params {
+    fn pop_video(&mut self) -> Option<QueuedVideo> {
+        let mut q = self.video_queue.pop_front()?;
+        if let Some(p) = q.params.take() {
             self.apply_video_params(p);
         }
-        Some(q.frame)
+        Some(q)
     }
 
     fn apply_video_params(&mut self, params: CodecParameters) {
@@ -1244,7 +1353,8 @@ impl PlayerEngine {
     }
 
     /// Drop every queued video frame (a seek), keeping the latest shape
-    /// any of them carried: the frames after the barrier have it.
+    /// any of them carried: the frames after the barrier have it. A
+    /// surface among them gives its decoder buffer back here.
     fn clear_video_queue(&mut self) {
         // (`Drain` removes every element, consumed or not.)
         let latest = self
@@ -1265,8 +1375,7 @@ impl PlayerEngine {
     /// loop falls back to the routine 16 ms tick interval.
     fn next_video_target(&self) -> Option<Duration> {
         let tb = self.video_stream.as_ref().map(|s| s.time_base)?;
-        let vf = &self.video_queue.front()?.frame;
-        let p = vf.pts?;
+        let p = self.video_queue.front()?.picture.pts()?;
         let secs = tb.seconds_of(p);
         if !secs.is_finite() || secs < 0.0 {
             return None;
@@ -1292,7 +1401,7 @@ impl PlayerEngine {
             return;
         };
         let now = self.position();
-        let due = |q: &QueuedVideo| to_duration(q.frame.pts.map_or(0.0, |p| tb.seconds_of(p)));
+        let due = |q: &QueuedVideo| to_duration(q.picture.pts().map_or(0.0, |p| tb.seconds_of(p)));
         while let (Some(front), Some(next)) = (self.video_queue.front(), self.video_queue.get(1)) {
             // Late, and not the picture of this moment any more: at one
             // picture per second it is up for longer than that.
@@ -1627,7 +1736,7 @@ impl FreeRun {
 
 /// One decoded picture waiting in the engine's video queue.
 struct QueuedVideo {
-    frame: VideoFrame,
+    picture: Picture,
     /// The stream's new shape when this is the first frame after a
     /// mid-stream change.
     params: Option<CodecParameters>,

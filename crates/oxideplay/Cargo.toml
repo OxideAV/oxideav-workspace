@@ -30,7 +30,15 @@ sdl2 = []
 # `sysaudio` (or `sdl2`) independently. Enables `--vo winit`. Pulls in
 # the `egui` overlay UI by default — egui-wgpu integrates naturally
 # with the wgpu YUV→RGB pass and is pure Rust like the rest.
-winit = ["dep:winit", "dep:wgpu", "dep:bytemuck", "dep:pollster", "egui"]
+winit = [
+    "dep:winit",
+    "dep:wgpu",
+    "dep:bytemuck",
+    "dep:pollster",
+    "dep:objc2",
+    "dep:objc2-metal",
+    "egui",
+]
 # Mouse-driven on-screen overlay (play/pause, seek bar, volume) drawn
 # on top of the wgpu video surface. Only meaningful when `winit` is
 # also on; gated separately so a downstream consumer can disable the
@@ -96,6 +104,22 @@ oxideav-render-vulkan = { workspace = true, optional = true }
 egui = { version = "0.34", optional = true, default-features = false }
 egui-wgpu = { version = "0.34", optional = true, default-features = false, features = ["winit"] }
 egui-winit = { version = "0.34", optional = true, default-features = false, features = ["links"] }
+
+# Binding a VideoToolbox picture's IOSurface as Metal textures for the
+# winit output (see `src/drivers/metal_surface.rs`). wgpu's Metal backend
+# takes and hands out its device and textures in the types of these two
+# crates, so both are in the tree already, at these versions, through
+# `wgpu-hal`: nothing new is compiled.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-metal = { version = "0.3", optional = true, default-features = false, features = [
+    "std",
+    "MTLAllocation",
+    "MTLDevice",
+    "MTLPixelFormat",
+    "MTLResource",
+    "MTLTexture",
+] }
 
 # The Windows console keeps crossterm for the status line and keys.
 # Everywhere else the terminal is driven through oscall's termios.

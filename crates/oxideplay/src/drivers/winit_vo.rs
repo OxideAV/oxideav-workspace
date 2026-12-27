@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxideav_core::{CodecParameters, Error, Result, VideoFrame};
+use oxideav_core::{CodecParameters, Error, Result, SurfaceFrame, SurfaceKind, VideoFrame};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -18,7 +18,7 @@ use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
-use crate::driver::{OverlayState, PlayerEvent, SeekDir};
+use crate::driver::{OverlayState, PlayerEvent, SeekDir, Shown};
 use crate::drivers::engine::VideoEngine;
 use crate::drivers::placement::window_size;
 use crate::drivers::winit_video::VideoRenderer;
@@ -332,6 +332,23 @@ impl VideoEngine for WinitVideoEngine {
             self.app.presented = true;
         }
         Ok(())
+    }
+
+    fn accepted_surfaces(&self) -> Vec<SurfaceKind> {
+        self.app
+            .video
+            .as_ref()
+            .map(|v| v.accepted_surfaces())
+            .unwrap_or_default()
+    }
+
+    fn present_surface(&mut self, surface: &SurfaceFrame) -> Result<Option<Shown>> {
+        let Some(v) = self.app.video.as_mut() else {
+            return Ok(None);
+        };
+        let shown = v.render_surface(surface)?;
+        self.app.presented |= shown.is_some();
+        Ok(shown)
     }
 
     fn poll_events(&mut self) -> Vec<PlayerEvent> {

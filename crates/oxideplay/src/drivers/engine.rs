@@ -16,15 +16,30 @@
 
 use std::time::Duration;
 
-use oxideav_core::{AudioFrame, ChannelLayout, CodecParameters, Result, VideoFrame};
+use oxideav_core::{
+    AudioFrame, ChannelLayout, CodecParameters, Result, SurfaceFrame, SurfaceKind, VideoFrame,
+};
 
-use crate::driver::{OutputDriver, OverlayState, PlayerEvent};
+use crate::driver::{OutputDriver, OverlayState, PlayerEvent, Shown};
 
 /// Per-frame video presentation + window-input pump. Implementations:
 /// `SdlVideoEngine`, `WinitVideoEngine`, `NullVideoEngine` (used when
 /// `--vo none`).
 pub trait VideoEngine: Send {
     fn present(&mut self, frame: &VideoFrame) -> Result<()>;
+    /// The kinds of surface picture this engine draws from the decoder's
+    /// own buffer ([`present_surface`](Self::present_surface)). None by
+    /// default; only an engine that can bind such a buffer lists any.
+    fn accepted_surfaces(&self) -> Vec<SurfaceKind> {
+        Vec::new()
+    }
+    /// Present a picture that is still in the decoder's buffer; `None`
+    /// when nothing was shown. The default reads it back and presents
+    /// the copy.
+    fn present_surface(&mut self, surface: &SurfaceFrame) -> Result<Option<Shown>> {
+        self.present(&surface.to_video_frame()?)?;
+        Ok(Some(Shown::Copied))
+    }
     /// Drain any queued user-input events (keyboard, close button).
     /// Audio-only engines return an empty Vec.
     fn poll_events(&mut self) -> Vec<PlayerEvent> {
@@ -163,6 +178,20 @@ impl OutputDriver for Composite {
         match self.video.as_mut() {
             Some(v) => v.present(frame),
             None => Ok(()),
+        }
+    }
+
+    fn accepted_surfaces(&self) -> Vec<SurfaceKind> {
+        self.video
+            .as_ref()
+            .map(|v| v.accepted_surfaces())
+            .unwrap_or_default()
+    }
+
+    fn present_surface(&mut self, surface: &SurfaceFrame) -> Result<Option<Shown>> {
+        match self.video.as_mut() {
+            Some(v) => v.present_surface(surface),
+            None => Ok(None),
         }
     }
 

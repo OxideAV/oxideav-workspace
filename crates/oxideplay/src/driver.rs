@@ -5,8 +5,20 @@
 //! polls events from it, and asks it what the current master-clock position
 //! is (which is usually driven by the audio output rate).
 
-use oxideav_core::{AudioFrame, ChannelLayout, CodecParameters, Result, VideoFrame};
+use oxideav_core::{
+    AudioFrame, ChannelLayout, CodecParameters, Result, SurfaceFrame, SurfaceKind, VideoFrame,
+};
 use std::time::Duration;
+
+/// How a surface picture got to the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// Drawn from the decoder's own buffer.
+    #[cfg_attr(not(all(oxideplay_winit, target_os = "macos")), allow(dead_code))]
+    InPlace,
+    /// Read back into memory first.
+    Copied,
+}
 
 /// Snapshot of player state passed to the on-screen overlay each
 /// frame. Plain data — no references back to the engine — so the
@@ -82,6 +94,22 @@ pub trait OutputDriver {
     /// Present one decoded video frame. A headless/audio-only driver
     /// should simply discard the frame.
     fn present_video(&mut self, frame: &VideoFrame) -> Result<()>;
+
+    /// The kinds of surface picture [`present_surface`](Self::present_surface)
+    /// draws from the decoder's own buffer, in order of preference. None
+    /// by default: every picture then reaches the driver in memory.
+    fn accepted_surfaces(&self) -> Vec<SurfaceKind> {
+        Vec::new()
+    }
+
+    /// Present a decoded picture that is still in the decoder's buffer.
+    /// `None` when nothing was shown (the window is hidden). The default
+    /// reads the picture back and presents the copy, so a driver that
+    /// never asked for surfaces shows them all the same.
+    fn present_surface(&mut self, surface: &SurfaceFrame) -> Result<Option<Shown>> {
+        self.present_video(&surface.to_video_frame()?)?;
+        Ok(Some(Shown::Copied))
+    }
 
     /// Queue a decoded audio frame for playback. The driver is expected
     /// to own its audio callback and consume this buffer as samples are
@@ -191,6 +219,12 @@ pub trait OutputDriver {
 impl<D: OutputDriver + ?Sized> OutputDriver for Box<D> {
     fn present_video(&mut self, frame: &VideoFrame) -> Result<()> {
         (**self).present_video(frame)
+    }
+    fn accepted_surfaces(&self) -> Vec<SurfaceKind> {
+        (**self).accepted_surfaces()
+    }
+    fn present_surface(&mut self, surface: &SurfaceFrame) -> Result<Option<Shown>> {
+        (**self).present_surface(surface)
     }
     fn queue_audio(&mut self, frame: &AudioFrame) -> Result<()> {
         (**self).queue_audio(frame)

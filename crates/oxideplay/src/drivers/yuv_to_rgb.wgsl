@@ -1,4 +1,4 @@
-// Planar YUV → RGB for every subsampling and bit depth.
+// Planar and two-plane YUV → RGB for every subsampling and bit depth.
 //
 // The three planes are separate single-channel textures at their own
 // size; `textureSample` with linear filtering handles the chroma
@@ -150,6 +150,35 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_tone_mapped(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(to_display(picture(in.viewport)), 1.0);
+}
+
+// The same two for a picture in two textures: luma in `y_tex`, chroma as
+// (Cb, Cr) pairs in the red and green channels of `u_tex` (`v_tex` is
+// bound but not read).
+@fragment
+fn fs_biplanar(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(picture_biplanar(in.viewport), 1.0);
+}
+
+@fragment
+fn fs_biplanar_tone_mapped(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(to_display(picture_biplanar(in.viewport)), 1.0);
+}
+
+fn picture_biplanar(viewport: vec2<f32>) -> vec3<f32> {
+    let place = vec3<f32>(viewport, 1.0);
+    let shown = vec2<f32>(dot(uni.to_u.xyz, place), dot(uni.to_v.xyz, place));
+    let uv = uni.crop.xy + shown * uni.crop.zw;
+    let chroma_uv = uv * uni.chroma_scale.xy;
+    let yuv = vec4<f32>(
+        textureSample(y_tex, samp, uv).r,
+        textureSample(u_tex, samp, chroma_uv).rg,
+        1.0,
+    );
+    if (any(shown < vec2<f32>(0.0)) || any(shown > vec2<f32>(1.0))) {
+        return vec3<f32>(0.0);
+    }
+    return vec3<f32>(dot(uni.to_r, yuv), dot(uni.to_g, yuv), dot(uni.to_b, yuv));
 }
 
 // R'G'B' of the stream at a place in the window.

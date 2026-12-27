@@ -7,12 +7,16 @@
 //! on the main thread, the bounded channel between them provides
 //! natural pause/back-pressure.
 
+use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
 
 use oxideav::pipeline::{BarrierKind, JobSink};
-use oxideav_core::{CodecParameters, Error, Frame, MediaType, Packet, Result, StreamInfo};
+use oxideav_core::{
+    CodecParameters, Error, Frame, MediaType, Packet, Result, StreamInfo, SurfaceKind,
+};
 
 use crate::engine::EngineMsg;
+use crate::surfaces::Gate;
 
 /// Cross-thread sink: forwards every JobSink callback into a
 /// `SyncSender<EngineMsg>` consumed by [`crate::engine::PlayerEngine`].
@@ -21,6 +25,10 @@ use crate::engine::EngineMsg;
 /// on the main thread inside the engine.
 pub struct ChannelSink {
     tx: SyncSender<EngineMsg>,
+    /// The surface kinds the decoders are asked for, and the bound on
+    /// how many of them wait in the channel. `None`: pictures in memory
+    /// only.
+    surfaces: Option<(Vec<SurfaceKind>, Arc<Gate>)>,
     debug: bool,
     seen_audio: usize,
     seen_video: usize,
@@ -34,10 +42,19 @@ impl ChannelSink {
             .is_some();
         Self {
             tx,
+            surfaces: None,
             debug,
             seen_audio: 0,
             seen_video: 0,
         }
+    }
+
+    /// Ask the decoders for surface pictures of `kinds` (see
+    /// [`crate::surfaces`]). `gate` bounds the ones in the channel; the
+    /// engine holds its other end.
+    pub fn with_surfaces(mut self, kinds: Vec<SurfaceKind>, gate: Arc<Gate>) -> Self {
+        self.surfaces = (!kinds.is_empty()).then_some((kinds, gate));
+        self
     }
 }
 
@@ -90,12 +107,36 @@ impl JobSink for ChannelSink {
                         );
                     }
                 }
+                Frame::Surface(s) => {
+                    self.seen_video += 1;
+                    if self.seen_video <= 5 || self.seen_video.is_multiple_of(50) {
+                        eprintln!(
+                            "[sink] video surface #{} kind={} pts={:?}",
+                            self.seen_video,
+                            s.kind(),
+                            s.pts
+                        );
+                    }
+                }
                 _ => {}
             }
+        }
+        if frame.is_surface()
+            && let Some((_, gate)) = &self.surfaces
+            && !gate.admit()
+        {
+            return Err(Error::other("oxideplay: engine receiver dropped"));
         }
         self.tx
             .send(EngineMsg::Frame { kind, frame })
             .map_err(|_| Error::other("oxideplay: engine receiver dropped"))
+    }
+
+    fn accepted_surfaces(&self) -> Vec<SurfaceKind> {
+        self.surfaces
+            .as_ref()
+            .map(|(kinds, _)| kinds.clone())
+            .unwrap_or_default()
     }
 
     fn stream_params(&mut self, kind: MediaType, params: &CodecParameters) -> Result<()> {
