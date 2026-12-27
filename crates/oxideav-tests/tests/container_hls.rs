@@ -45,9 +45,43 @@ fn context() -> RuntimeContext {
     ctx
 }
 
+/// A text fixture, with the line ends the repository holds whatever
+/// the checkout made of them.
+fn fixture_text(rel: &str) -> String {
+    String::from_utf8(fixture(rel))
+        .unwrap()
+        .replace("\r\n", "\n")
+}
+
+/// The extension of the last name of a URL or of a path of the host.
 fn extension(uri: &str) -> Option<&str> {
-    let name = uri.rsplit('/').next()?.split('?').next()?;
+    let name = uri.split('?').next()?;
+    let name = name.rsplit(['/', std::path::MAIN_SEPARATOR]).next()?;
     name.rsplit_once('.').map(|(_, ext)| ext)
+}
+
+/// The `file:` URI of an absolute path of the host (RFC 8089):
+/// `file:///srv/a%20b`, `file:///C:/dir/a`.
+fn file_uri(path: &std::path::Path) -> String {
+    let path = path.to_str().unwrap();
+    let path = match std::path::MAIN_SEPARATOR {
+        '/' => path.to_owned(),
+        separator => path.replace(separator, "/"),
+    };
+    let mut uri = String::from(if path.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
+    for b in path.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b':' | b'-' | b'.' | b'_' | b'~' => {
+                uri.push(b as char)
+            }
+            _ => uri.push_str(&format!("%{b:02X}")),
+        }
+    }
+    uri
 }
 
 /// Open `uri` the way a tool does. No `with_playlist_uri` around it:
@@ -214,7 +248,26 @@ fn a_playlist_is_told_by_its_content_and_by_its_name() {
     assert_eq!(extension(&unnamed), None);
     let mut demuxer = open(&ctx, &unnamed);
     assert_eq!(decode(&ctx, &mut *demuxer), ts_reference(&ctx));
+    // The same file named by its URI, and with the line ends a text
+    // checkout on Windows gives a playlist.
+    let by_uri = file_uri(&dir.join("stream"));
+    assert!(by_uri.starts_with("file:///"), "{by_uri}");
+    let mut demuxer = open(&ctx, &by_uri);
+    assert_eq!(decode(&ctx, &mut *demuxer), ts_reference(&ctx));
+    let cr_lf = fixture_text("ts/media.m3u8").replace('\n', "\r\n");
+    assert!(cr_lf.starts_with("#EXTM3U\r\n"));
+    std::fs::write(dir.join("stream"), cr_lf).unwrap();
+    let mut demuxer = open(&ctx, &unnamed);
+    assert_eq!(decode(&ctx, &mut *demuxer), ts_reference(&ctx));
     std::fs::remove_dir_all(&dir).unwrap();
+
+    // Named relative to the current directory, with the separators of
+    // the host and nothing else.
+    let relative: PathBuf = ["..", "oxideav-hls", "tests", "fixtures", "ts", "media.m3u8"]
+        .iter()
+        .collect();
+    let mut demuxer = open(&ctx, relative.to_str().unwrap());
+    assert_eq!(decode(&ctx, &mut *demuxer), ts_reference(&ctx));
 
     // By name and content; what a probe prints is read off these.
     let master = local("fmp4/master.m3u8");
@@ -452,7 +505,8 @@ fn a_live_playlist_over_http_has_no_duration_and_is_followed_to_its_end() {
     let server = FixtureServer::start(fixtures());
     // The transport stream playlist, growing: three segments first,
     // then the fourth and the end tag.
-    let full = String::from_utf8(fixture("ts/media.m3u8")).unwrap();
+    let full = fixture_text("ts/media.m3u8");
+    assert!(full.contains("#EXT-X-PLAYLIST-TYPE:VOD\n") && full.contains("#EXT-X-ENDLIST\n"));
     let full = full.replace("#EXT-X-PLAYLIST-TYPE:VOD\n", "");
     let early = full
         .replace("#EXTINF:1.000000,\ns3.ts\n", "")
