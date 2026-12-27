@@ -24,6 +24,7 @@ cargo run -p oxideplay -- --no-video path/to/file.mp4  # audio only
 cargo run -p oxideplay -- --vo hash --ao hash file.mkv # headless: hash every frame / sample
 cargo run -p oxideplay -- --hwaccel file.mp4           # hardware decoders first, for every codec
 cargo run -p oxideplay -- --no-hwaccel file.mp4        # pure-Rust decoders only
+cargo run -p oxideplay -- --surfaces=off file.mp4      # hardware pictures copied into memory
 ```
 
 Plain `oxideplay file` maps the first audio and the first video
@@ -92,6 +93,89 @@ decoders for 10-bit and 4:4:4 H.264, 10-bit HEVC, VP9 and AV1. ProRes is
 the exception: of a 10-bit 4:2:2 clip the chip returns 10-bit pictures
 and the pure-Rust decoder 8-bit ones; rounded to 8 bits, 1.1 % of the
 chip's samples differ from it, by 1.
+
+### Surfaces: pictures that stay in the decoder's buffer
+
+A hardware decoder writes each picture into a buffer of its own that the
+graphics processor can read as it is. `--surfaces=MODE` says what
+becomes of it:
+
+| Mode | Pictures of a hardware decoder |
+| --- | --- |
+| `auto` (default) | Stay in the decoder's buffer wherever the video output can draw them from there; copied into memory for every other output. |
+| `off` | Copied into memory by the decoder, always. |
+
+Today one combination draws from the buffer: VideoToolbox on macOS with
+the winit output (`--vo winit`, which `--vo auto` picks first). The two
+planes of the picture's `IOSurface` are bound as Metal textures and
+drawn by the shader that draws pictures from memory, with the stream's
+range, matrix, bit depth, crop, orientation and tone mapping; no byte of
+the picture is copied on the way. `hash`, `ansi`, `sdl2` and every
+system without such a pair get their pictures in memory exactly as with
+`off`, so `--vo hash` prints the same digest in both modes.
+
+| Video output | `auto` asks the decoders for | Pictures arrive as |
+| --- | --- | --- |
+| `winit` (and `auto`) on macOS | `cv-pixel-buffer` | the decoder's buffer from VideoToolbox, memory from every other decoder |
+| `winit` elsewhere, `sdl2`, `ansi`, `hash` | nothing | memory |
+
+Where `auto` asks, the startup banner says what was asked for
+(`surfaces: ...`), and one line on stderr says how the pictures of the
+stream do arrive once the first one has:
+
+```text
+oxideplay: video path: surface (cv-pixel-buffer): drawn from the decoder's buffers, no copy
+oxideplay: video path: memory (the decoder returns pictures in memory)
+```
+
+The decoders are built before the window is, so the request goes by the
+`--vo` named on the command line. Should the output that comes up not
+draw from the buffer after all (`--vo auto` fell back to SDL2, wgpu is
+not on Metal, the buffer has a layout with no two-plane texture), the
+picture is read back into memory and shown from there — `video path:
+surface (...) read back into memory` — never dropped. A job with a
+filter or a conversion on its video track gets pictures in memory too:
+the executor only asks a decoder whose pictures go straight to the
+display.
+
+A picture left in its buffer keeps the decoder from reusing that buffer,
+so the ones waiting are counted: the presentation queue holds them to
+the same 240 frames or 512 MiB as pictures in memory, with the size of
+the buffer as the size of the picture; at most four more wait between
+the executor and the player, and the executor keeps four of its own. A
+seek, the end of the file and quitting give every one of them back. The
+buffer of the picture on screen is held until the GPU has finished
+drawing the picture that replaces it.
+
+What it saves, measured without a window: decoding 20 s of video with
+the video chip and doing for every picture what showing it costs (hand
+it to the GPU, draw it at its own size into a Metal texture), as fast as
+it goes, on an Apple M5 Max. Processor time is user + system of the
+whole process, the best of three runs; the time VideoToolbox's own
+service spends is not part of it.
+
+| Clip | Processor time, `off` | `auto` | Peak resident memory, `off` | `auto` |
+| --- | --- | --- | --- | --- |
+| H.264 1920 x 1080, 8-bit, 600 pictures | 0.40 s | 0.19 s | 66 MB | 41 MB |
+| HEVC 1920 x 1080, 8-bit, 600 pictures | 0.40 s | 0.19 s | 52 MB | 40 MB |
+| HEVC 1920 x 1080, 10-bit, 600 pictures | 0.65 s | 0.19 s | 65 MB | 40 MB |
+| H.264 3840 x 2160, 8-bit, 1200 pictures | 2.30 s | 0.46 s | 156 MB | 43 MB |
+| HEVC 3840 x 2160, 8-bit, 1200 pictures | 2.23 s | 0.47 s | 90 MB | 41 MB |
+| HEVC 3840 x 2160, 10-bit, 1200 pictures | 4.20 s | 0.48 s | 138 MB | 41 MB |
+
+The measurement is the test `showing_a_clip_without_a_window` of
+`src/drivers/yuv_pass.rs`, which says how to run it. It holds one
+picture at a time; the player's queue of pictures in memory adds its
+512 MiB to the `off` column, while buffers left with the decoder are
+`IOSurface` memory that the process's resident size does not show.
+
+At 10 bits a picture drawn from its buffer is also filtered more finely
+than one uploaded from memory: the buffer has its samples in the top
+bits of 16-bit texels, the upload in the low bits, where the GPU's
+filter has less than one code of headroom between two samples. Scaled
+HDR pictures differ between the two modes for that reason, by up to 16
+of 255 display codes in the dark parts of a test pattern; unscaled, and
+at 8 bits, they are the same within one code.
 
 ### Desktop keyboard controls
 
