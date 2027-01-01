@@ -371,6 +371,10 @@ impl PlayerEngine {
         self.subtitles = Some(subtitles);
     }
 
+    pub fn output_info(&self) -> (Option<String>, Option<String>) {
+        self.driver.engine_info()
+    }
+
     pub fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
         if muted {

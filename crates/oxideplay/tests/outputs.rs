@@ -1,0 +1,55 @@
+//! Exercise the real player process without touching a physical device.
+
+use std::process::{Command, Output};
+
+fn play(options: &[&str]) -> Output {
+    let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../oxideav-cli/tests/fixtures/h264_64x48_two_flac.mkv");
+    Command::new(env!("CARGO_BIN_EXE_oxideplay"))
+        .env("SDL_AUDIODRIVER", "dummy")
+        .env("SDL_VIDEODRIVER", "dummy")
+        .args(["--no-hwaccel", "--threads", "2"])
+        .args(options)
+        .arg(clip)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn hash_outputs_report_the_selected_streams_and_drain_every_frame() {
+    let output = play(&["--ao", "hash", "--vo", "hash"]);
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    let line = |driver: &str| {
+        log.lines()
+            .find(|s| s.trim_start().starts_with(driver))
+            .unwrap()
+    };
+    assert!(line("ao:").contains("8000 Hz 1ch"), "{log}");
+    assert!(line("vo:").contains("64x48"), "{log}");
+    assert!(line("hash:vo:").contains("(10 frames)"), "{log}");
+    assert!(
+        line("hash:ao:").contains("(8000 samples per channel)"),
+        "{log}"
+    );
+
+    let video = play(&["--ao", "none", "--vo", "hash"]);
+    let only = String::from_utf8_lossy(&video.stderr);
+    assert!(video.status.success(), "{only}");
+    assert!(only.lines().any(|s| s == line("hash:vo:")), "{only}");
+    assert!(!only.contains("hash:ao:"), "{only}");
+}
+
+#[cfg(all(feature = "sdl2", target_os = "linux"))]
+#[test]
+fn dummy_sdl_devices_play_audio_and_video_together() {
+    let output = play(&["--ao", "sdl2", "--vo", "sdl2", "--mute"]);
+    let log = String::from_utf8_lossy(&output.stderr);
+    if log.contains("SDL2 library not found at runtime") {
+        eprintln!("Skipping virtual SDL playback because libSDL2 is unavailable");
+        return;
+    }
+    assert!(output.status.success(), "{log}");
+    assert!(log.contains("vo: sdl2"), "{log}");
+    assert!(log.contains("ao: sdl2"), "{log}");
+}

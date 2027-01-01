@@ -685,16 +685,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         downmix_policy,
     )?;
 
-    // Print stream summary on stderr (TUI owns stdout).
-    print_status_block(&streams, driver.engine_info());
-    // Only where there is something to say: a video output that could
-    // be handed the decoders' buffers on this system.
-    if want_video && !surfaces::requested(surfaces::Surfaces::Auto, vo).is_empty() {
-        eprintln!(
-            "  surfaces: {}",
-            surfaces::describe(cli.surfaces, &asked_surfaces, &driver.accepted_surfaces())
-        );
-    }
+    let driver_surfaces = driver.accepted_surfaces();
 
     // Compute total duration if the source advertised one. Only the
     // container knows: the executor describes its output streams, whose
@@ -735,6 +726,17 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         media_controls,
         track_info,
     );
+    // Driver diagnostics depend on the stream parameters applied by PlayerEngine::new.
+    print_status_block(&streams, engine.output_info());
+    // Only where there is something to say: a video output that could
+    // be handed the decoders' buffers on this system.
+    if want_video && !surfaces::requested(surfaces::Surfaces::Auto, vo).is_empty() {
+        eprintln!(
+            "  surfaces: {}",
+            surfaces::describe(cli.surfaces, &asked_surfaces, &driver_surfaces)
+        );
+    }
+
     if !asked_surfaces.is_empty() {
         engine = engine.with_surface_gate(surface_gate);
     }
