@@ -1,10 +1,12 @@
 """Exercise the coverage reporter without building Rust dependencies."""
 
+import argparse
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -79,6 +81,60 @@ class CoverageTest(unittest.TestCase):
             ("src/audio/mix.rs", 50, 12), ("src/a.rs", 10, 5), ("src/lib.rs", 20, 15),
         ])
 
+    @patch("check_coverage.subprocess.run")
+    def test_lcov_paths_and_failed_export(self, run):
+        def write_trace(command, *, cwd, stdout, check):
+            self.assertEqual(command, ["llvm-cov", "export", "-format=lcov", "binary"])
+            self.assertTrue(check)
+            self.assertEqual(cwd, self.root)
+            stdout.write(os.fsencode(f"SF:{self.package}/src/a file.rs\n"))
+            stdout.write(b"DA:12,4\nend_of_record\n")
+            stdout.write(b"SF:crates/oxideav-sample/src/sub/more.rs\nend_of_record\n")
+
+        directory = self.root / "reports"
+        output = directory / "oxideav-sample.info"
+        run.side_effect = write_trace
+        with patch.object(coverage, "ROOT", self.root):
+            coverage.export_lcov(self.package, directory, "llvm-cov", ["binary"])
+            expected = (
+                b"SF:crates/oxideav-sample/src/a file.rs\nDA:12,4\nend_of_record\n"
+                b"SF:crates/oxideav-sample/src/sub/more.rs\nend_of_record\n"
+            )
+            self.assertEqual(output.read_bytes(), expected)
+            run.side_effect = subprocess.CalledProcessError(1, "llvm-cov")
+            with self.assertRaises(subprocess.CalledProcessError):
+                coverage.export_lcov(self.package, directory, "llvm-cov", ["binary"])
+            self.assertEqual(output.read_bytes(), expected)
+            self.assertEqual(list(directory.iterdir()), [output])
+
+    def test_percentage_range(self):
+        for value in ["-1", "100.01", "inf", "NaN"]:
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                coverage.percentage(value)
+        self.assertEqual(coverage.percentage("0"), 0)
+        self.assertEqual(coverage.percentage("100"), 100)
+        self.assertEqual(coverage.percentage("75.5"), 75.5)
+
+    @patch("check_coverage.measure")
+    def test_threshold_is_per_package_before_rounding_and_keeps_rows(self, measure):
+        other = self.package.parent / "oxideav-other"
+        other.mkdir()
+        (other / "Cargo.toml").touch()
+        measure.side_effect = [(1, 3, 2, []), (1, 100, 100, [])]
+        args = SimpleNamespace(
+            packages=[self.package.name, other.name], target_dir=self.root,
+            lib=False, offline=True, html=None, lcov=None, fail_under=66.67,
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(coverage, "ROOT", self.root), redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(coverage.run(args, ()), 1)
+            self.assertIn("2/3 lines", err.getvalue())
+            self.assertIn("oxideav-sample,1,3,2,1,66.67", out.getvalue())
+            self.assertIn("oxideav-other,1,100,100,0,100.00", out.getvalue())
+            measure.side_effect = [(1, 4, 3, []), (1, 3, 3, [])]
+            args.fail_under = 75
+            self.assertEqual(coverage.run(args, ()), 0)
+
     @patch("check_coverage.measure")
     def test_failures_are_visible_and_never_counted(self, measure):
         broken = self.package.parent / "oxideav-broken"
@@ -87,7 +143,7 @@ class CoverageTest(unittest.TestCase):
         measure.side_effect = [ValueError("failed tests"), (13, 30, 25, [("src/lib.rs", 30, 25)])]
         args = SimpleNamespace(
             packages=["../crates", "oxideav-broken", self.package.name, self.package.name],
-            target_dir=self.root, lib=False, offline=True, html=None,
+            target_dir=self.root, lib=False, offline=True, html=None, lcov=None, fail_under=0,
         )
         out, err, files = io.StringIO(), io.StringIO(), io.StringIO()
         with patch.object(coverage, "ROOT", self.root), redirect_stdout(out), redirect_stderr(err):
