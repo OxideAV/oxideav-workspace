@@ -116,9 +116,23 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
+        let mut size =
+            winit::dpi::LogicalSize::new(f64::from(INITIAL_SIZE.0), f64::from(INITIAL_SIZE.1));
+        if let Some(monitor) = event_loop
+            .primary_monitor()
+            .or_else(|| event_loop.available_monitors().next())
+        {
+            // Fit the model window and both HUD panels on compact
+            // desktops, including high-DPI displays.
+            let screen = monitor.size().to_logical::<f64>(monitor.scale_factor());
+            if screen.width > 0.0 && screen.height > 0.0 {
+                size.width = size.width.min(0.9 * screen.width);
+                size.height = size.height.min(0.9 * screen.height);
+            }
+        }
         let attrs = WindowAttributes::default()
             .with_title(self.title.clone())
-            .with_inner_size(winit::dpi::LogicalSize::new(INITIAL_SIZE.0, INITIAL_SIZE.1));
+            .with_inner_size(size);
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {

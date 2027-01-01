@@ -201,7 +201,8 @@ pub fn load_scene(input: &str) -> Result<Scene3D> {
 /// relative texture URIs against the model's directory.
 pub fn texture_resolver(input: &str) -> Arc<dyn TextureResolver> {
     let mut ctx = oxideav_core::RuntimeContext::new();
-    oxideav_meta::register_all(&mut ctx);
+    // Model texture images use the software codecs, independent of the renderer.
+    oxideav_meta::register_without_hwaccel(&mut ctx);
     let mut r = ImageTextureResolver::new(Arc::new(ctx));
     let path = std::path::Path::new(input.strip_prefix("file://").unwrap_or(input));
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -292,13 +293,35 @@ fn backend_list(gpu: bool, soft: Vec<String>) -> Vec<Backend> {
 }
 
 impl Backend {
-    fn label(&self) -> String {
+    fn label(&self) -> &str {
         match self {
-            Backend::Gpu => "gpu".into(),
-            Backend::GpuPt => "gpu-pathtrace".into(),
-            Backend::Soft(n) => n.clone(),
+            Backend::Gpu => "gpu",
+            Backend::GpuPt => "gpu-pathtrace",
+            Backend::Soft(n) => n,
         }
     }
+}
+
+fn initial_backend(backends: &[Backend], name: &str) -> Result<usize> {
+    if backends.is_empty() {
+        return Err(Error::unsupported("viewer: no render backend available"));
+    }
+    if name == "auto" {
+        return Ok(0);
+    }
+    backends
+        .iter()
+        .position(|b| b.label() == name)
+        .ok_or_else(|| {
+            let available = backends
+                .iter()
+                .map(Backend::label)
+                .collect::<Vec<_>>()
+                .join(", ");
+            Error::unsupported(format!(
+                "viewer: renderer '{name}' unavailable for this window (available: {available})"
+            ))
+        })
 }
 
 /// Rolling frames-per-second counter.
@@ -329,7 +352,7 @@ impl Fps {
 
 /// Run the viewer on `input` with the video output named by `vo`
 /// (`auto`, `winit`, `sdl2`).
-pub fn run(input: &str, vo: &str) -> Result<()> {
+pub fn run(input: &str, vo: &str, renderer: &str) -> Result<()> {
     let t0 = Instant::now();
     let scene = load_scene(input)?;
     let file_name = std::path::Path::new(input)
@@ -350,7 +373,7 @@ pub fn run(input: &str, vo: &str) -> Result<()> {
         eprintln!("  {k:<16} {v}");
     }
     let resolver = texture_resolver(input);
-    run_loop(fe.as_mut(), scene, &file_name, resolver)
+    run_loop(fe.as_mut(), scene, &file_name, resolver, renderer)
 }
 
 fn open_frontend(vo: &str, title: &str) -> Result<Box<dyn Frontend>> {
@@ -393,23 +416,21 @@ fn run_loop(
     scene: Scene3D,
     file_name: &str,
     resolver: Arc<dyn TextureResolver>,
+    renderer: &str,
 ) -> Result<()> {
+    let gpu_adapter = fe.gpu_adapter();
+    let backends = backend_list(gpu_adapter.is_some(), software_backends());
+    let mut backend_idx = initial_backend(&backends, renderer)?;
+    eprintln!("oxideplay: renderer: {}", backends[backend_idx].label());
     let mut state =
         ViewerState::new(animation_duration(&scene)).with_scene_extent(scene_extent(&scene));
     state.viewport = fe.size();
     fe.set_texture_resolver(resolver.clone());
-    let gpu_tris = fe.gpu_upload(&scene, &state.render_options(1, 1, 1));
-    let triangles = gpu_tris.unwrap_or_else(|| triangle_count(&scene));
+    let mut triangles = triangle_count(&scene);
     let scene = Arc::new(scene);
 
-    let backends = backend_list(gpu_tris.is_some(), software_backends());
-    if backends.is_empty() {
-        return Err(Error::unsupported("viewer: no render backend available"));
-    }
-    let mut backend_idx = 0;
-    let gpu_adapter = fe.gpu_adapter();
-
-    let mut worker = SoftWorker::spawn(scene.clone(), resolver);
+    // A GPU-only session never needs the CPU renderer or its thread.
+    let mut worker: Option<SoftWorker> = None;
     let mut generation: u64 = 0;
     let mut ladder: Vec<Pass> = Vec::new();
     let mut next_pass = 0usize;
@@ -428,14 +449,19 @@ fn run_loop(
     let mut fps = Fps::new();
     let mut last_tick = Instant::now();
     let mut hud_dirty = true;
-    let mut gpu_posed_at: Option<f32> = state.animation.map(|a| a.time);
+    // The first raster draw uploads the scene, including a static pose
+    // (Some(None)). The path tracer has its own scene representation.
+    let mut gpu_posed_at: Option<Option<f32>> = None;
 
     loop {
-        let backend = backends[backend_idx].clone();
+        let backend = &backends[backend_idx];
+        let busy = worker.as_ref().is_some_and(SoftWorker::busy);
         let soft_pending =
-            matches!(backend, Backend::Soft(_)) && (worker.busy() || next_pass < ladder.len());
-        let tracing = backend == Backend::Soft(PATHTRACE.into()) && worker.busy();
-        let timeout = if backend == Backend::GpuPt && gpu_pt_active {
+            matches!(backend, Backend::Soft(_)) && (busy || next_pass < ladder.len());
+        let tracing = backend.label() == PATHTRACE && busy;
+        let timeout = if generation == 0 {
+            Duration::ZERO
+        } else if matches!(backend, Backend::GpuPt) && gpu_pt_active {
             if gpu_pt_status == Some(GpuPtStatus::Compiling) {
                 Duration::from_millis(30)
             } else {
@@ -457,6 +483,11 @@ fn run_loop(
                 Some(Command::Quit) => return Ok(()),
                 Some(Command::ToggleFullscreen) => fe.toggle_fullscreen(),
                 Some(Command::CycleBackend) => {
+                    if backends[backend_idx].label() == PATHTRACE {
+                        // Closing the channel stops progressive refinement
+                        // between batches, even when switching to GPU.
+                        worker = None;
+                    }
                     backend_idx = (backend_idx + 1) % backends.len();
                     last_pass = None;
                     progress = None;
@@ -467,7 +498,7 @@ fn run_loop(
                 None => {}
             }
         }
-        let backend = backends[backend_idx].clone();
+        let backend = &backends[backend_idx];
         // Mouse deltas are in drawable pixels; keep the pan scale in
         // step with the window (fullscreen toggles, DPI changes).
         state.viewport = fe.size();
@@ -481,16 +512,18 @@ fn run_loop(
             generation += 1;
             hud_dirty = true;
             let (w, h) = fe.size();
-            match &backend {
+            match backend {
                 Backend::Gpu => {
                     let aa = if state.aa { AA_LEVEL } else { 1 };
                     let opts = state.render_options(w, h, aa);
                     let t = Instant::now();
                     // The GPU poses the scene at upload time: re-upload
                     // whenever the animation clock moved.
-                    if opts.time.is_some() && opts.time != gpu_posed_at {
-                        fe.gpu_upload(&scene, &opts);
-                        gpu_posed_at = opts.time;
+                    if Some(opts.time) != gpu_posed_at {
+                        triangles = fe
+                            .gpu_upload(&scene, &opts)
+                            .ok_or_else(|| Error::unsupported("viewer: GPU upload unavailable"))?;
+                        gpu_posed_at = Some(opts.time);
                     }
                     match fe.gpu_draw(&opts) {
                         Ok(()) => {
@@ -516,7 +549,7 @@ fn run_loop(
             }
         }
 
-        if backend == Backend::GpuPt && gpu_pt_active {
+        if matches!(backend, Backend::GpuPt) && gpu_pt_active {
             let status = fe
                 .gpu_pt_poll()
                 .unwrap_or_else(|| GpuPtStatus::Failed("no GPU path tracer".into()));
@@ -562,7 +595,9 @@ fn run_loop(
             }
         }
 
-        if let Backend::Soft(name) = &backend {
+        if let Backend::Soft(name) = backend {
+            let worker =
+                worker.get_or_insert_with(|| SoftWorker::spawn(scene.clone(), resolver.clone()));
             // A progressive pass runs until converged: a newer
             // generation preempts it rather than waiting.
             let free = !worker.busy() || (preemptible(name) && submitted_gen < generation);
@@ -580,10 +615,11 @@ fn run_loop(
             }
         }
 
-        if let Some(frame) = worker.try_recv() {
-            let current = Backend::Soft(frame.backend.clone()) == backend;
+        if let Some(frame) = worker.as_mut().and_then(SoftWorker::try_recv)
+            && matches!(backend,Backend::Soft(name) if *name==frame.backend)
+        {
             match frame.image {
-                Ok(img) if current => {
+                Ok(img) => {
                     fe.set_image(&img)?;
                     fps.frame();
                     last_pass = Some((frame.pass, frame.elapsed));
@@ -594,7 +630,6 @@ fn run_loop(
                     }
                     hud_dirty = true;
                 }
-                Ok(_) => {}
                 Err(e) => {
                     last_error = Some(e);
                     hud_dirty = true;
@@ -613,15 +648,16 @@ fn run_loop(
             hud_dirty = false;
             let hud = build_hud(
                 &state,
-                &backend,
+                backend,
                 gpu_adapter.as_deref(),
                 file_name,
                 triangles,
                 fps.value,
                 last_pass,
                 progress,
-                (backend == Backend::GpuPt && gpu_pt_status == Some(GpuPtStatus::Compiling))
-                    .then_some("compiling shaders…"),
+                (matches!(backend, Backend::GpuPt)
+                    && gpu_pt_status == Some(GpuPtStatus::Compiling))
+                .then_some("compiling shaders…"),
                 last_error.as_deref(),
             );
             fe.present(&hud)?;
@@ -683,7 +719,7 @@ fn build_hud(
             },
         ));
     }
-    if matches!(backend, Backend::GpuPt) || *backend == Backend::Soft(PATHTRACE.into()) {
+    if matches!(backend, Backend::GpuPt) || backend.label() == PATHTRACE {
         rows.push((
             "path trace".to_string(),
             format!(
@@ -1055,6 +1091,7 @@ mod tests {
             cube_scene(),
             "cube.stl",
             texture_resolver("cube.stl"),
+            "auto",
         )
         .unwrap();
         assert_eq!(fe.stage, 5);
@@ -1075,9 +1112,26 @@ mod tests {
     }
 
     #[test]
+    fn initial_renderer_uses_the_active_window_capabilities() {
+        let names = || vec!["scanline".into(), "raycast".into(), PATHTRACE.into()];
+        for gpu in [false, true] {
+            let choices = backend_list(gpu, names());
+            for (index, backend) in choices.iter().enumerate() {
+                assert_eq!(initial_backend(&choices, backend.label()).unwrap(), index);
+            }
+            assert_eq!(initial_backend(&choices, "auto").unwrap(), 0);
+        }
+        let err = initial_backend(&backend_list(false, names()), "gpu")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("scanline, raycast, pathtrace"), "{err}");
+        assert!(initial_backend(&[], "auto").is_err());
+    }
+
+    #[test]
     fn backend_cycle_order_and_no_gpu_fallback() {
         let soft = || vec!["scanline".to_string(), "raycast".into(), PATHTRACE.into()];
-        let labels = |b: Vec<Backend>| b.iter().map(Backend::label).collect::<Vec<_>>();
+        let labels = |b: Vec<Backend>| b.iter().map(|b| b.label().to_owned()).collect::<Vec<_>>();
         assert_eq!(
             labels(backend_list(true, soft())),
             ["gpu", "gpu-pathtrace", "scanline", "raycast", "pathtrace"]

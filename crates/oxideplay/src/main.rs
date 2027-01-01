@@ -140,6 +140,10 @@ struct Cli {
     #[arg(long, default_value = "auto")]
     vo: String,
 
+    /// Initial 3D renderer. Press B in the model window to change it.
+    #[arg(long, requires = "input", value_parser=["auto","gpu","gpu-pathtrace","scanline","raycast","pathtrace"])]
+    renderer: Option<String>,
+
     /// Audio output driver. `auto` selects a device. `null` (or `none`)
     /// disables audio entirely. Pass `help` to list compiled drivers.
     #[arg(long, default_value = "auto")]
@@ -551,7 +555,12 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
             );
             return Ok(());
         }
-        return viewer::run(input, &cli.vo);
+        return viewer::run(input, &cli.vo, cli.renderer.as_deref().unwrap_or("auto"));
+    }
+    if cli.renderer.is_some() {
+        return Err(oxideav_core::Error::invalid(
+            "--renderer requires a 3D model input",
+        ));
     }
 
     let mut registries = Registries::new();
@@ -1318,6 +1327,28 @@ mod cli_tests {
             Cli::try_parse_from(["oxideplay", "--subtitles", "x.srt", "--vo", "hash", "clip"])
                 .unwrap();
         assert!(run(invalid).unwrap_err().to_string().contains("--vo winit"));
+    }
+
+    #[test]
+    fn renderer_is_limited_to_model_inputs() {
+        let args =
+            |name: &str, path: &str| Cli::try_parse_from(["oxideplay", "--renderer", name, path]);
+        for name in [
+            "auto",
+            "gpu",
+            "gpu-pathtrace",
+            "scanline",
+            "raycast",
+            "pathtrace",
+        ] {
+            assert_eq!(
+                args(name, "cube.stl").unwrap().renderer.as_deref(),
+                Some(name)
+            );
+        }
+        assert!(args("unknown", "cube.stl").is_err());
+        let media = args("gpu", "clip.mp4").unwrap();
+        assert!(run(media).unwrap_err().to_string().contains("3D model"));
     }
 
     #[test]

@@ -129,6 +129,18 @@ Press `Space` to pause, `q` to quit, left or right to seek 10 seconds,
 up or down to seek one minute, and Page Up or Page Down to seek ten
 minutes. Use `*` and `/` to adjust volume.
 
+### 3D models
+
+Open a local model with `oxideplay cube.stl`. Use `--renderer` to pick
+the initial renderer. `auto` prefers GPU rasterisation when available.
+The winit window can use `gpu` or `gpu-pathtrace` with the `viewer-gpu`
+feature. Both winit and SDL2 can use `scanline`, `raycast` or `pathtrace`
+for CPU rendering.
+
+`oxideplay --vo sdl2 --renderer scanline cube.stl` starts in the CPU
+rasteriser. Press `B` to cycle through the available renderers, `H` to
+toggle the overlay, `R` to reset the camera and `Q` to quit.
+
 ### Subtitles and window controls
 
 `--subtitles` selects winit and loads a local SRT, WebVTT, ASS/SSA,

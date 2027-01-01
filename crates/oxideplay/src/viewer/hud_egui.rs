@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use egui::{Align2, Color32, RichText};
+use egui::{Color32, FontId, Pos2, Rect, Vec2};
 
 use super::{HELP, Hud};
 
@@ -97,60 +97,129 @@ impl HudUi {
     }
 }
 
-fn panel(ctx: &egui::Context, id: &str, anchor: Align2, offset: [f32; 2]) -> egui::Window<'static> {
-    egui::Window::new(id.to_string())
-        .title_bar(false)
-        .resizable(false)
-        .collapsible(false)
-        .interactable(false)
-        .anchor(anchor, offset)
-        .frame(
-            egui::Frame::window(&ctx.global_style())
-                .fill(Color32::from_black_alpha(170))
-                .stroke(egui::Stroke::NONE),
-        )
+// A static scene may only present once. Measure the read-only HUD
+// before anchoring it so no second window-layout pass is needed.
+fn panel<'a>(
+    painter: &egui::Painter,
+    bounds: Rect,
+    rows: impl Iterator<Item = (&'a str, &'a str)>,
+    help: bool,
+) {
+    let font = FontId::proportional(13.0);
+    let label_font = if help {
+        FontId::monospace(13.0)
+    } else {
+        font.clone()
+    };
+    let label_color = Color32::from_gray(if help { 220 } else { 180 });
+    let mut labels = Vec::new();
+    let mut left = 0.0_f32;
+    for (key, value) in rows {
+        let label = painter.layout_no_wrap(key.into(), label_font.clone(), label_color);
+        left = left.max(label.size().x);
+        labels.push((label, value, key == "error"));
+    }
+    let gap = if left == 0.0 { 0.0 } else { 12.0 };
+    let available = (bounds.width() - left - gap - 16.0).max(1.0);
+    let mut lines = Vec::new();
+    let mut width = 0.0_f32;
+    let mut height = 8.0;
+    for (key, value, error) in labels {
+        let color = if error {
+            Color32::LIGHT_RED
+        } else {
+            Color32::WHITE
+        };
+        let mut job = egui::text::LayoutJob::simple(value.into(), font.clone(), color, available);
+        job.wrap.max_rows = 1;
+        let value = painter.layout_job(job);
+        let row_h = key.size().y.max(value.size().y) + 3.0;
+        if height + row_h + 5.0 > bounds.height() {
+            break;
+        }
+        width = width.max(value.size().x);
+        lines.push((key, value, height));
+        height += row_h;
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let size = Vec2::new(
+        (left + gap + width + 16.0).min(bounds.width()),
+        height + 5.0,
+    );
+    let x = if help {
+        bounds.right() - size.x
+    } else {
+        bounds.left()
+    };
+    let origin = Pos2::new(x, bounds.top());
+    let painter = painter.with_clip_rect(bounds);
+    painter.rect_filled(
+        Rect::from_min_size(origin, size),
+        6.0,
+        Color32::from_black_alpha(180),
+    );
+    for (key, value, y) in lines {
+        let pos = origin + Vec2::new(8.0, y);
+        painter.galley(pos, key, label_color);
+        painter.galley(pos + Vec2::new(left + gap, 0.0), value, Color32::WHITE);
+    }
 }
 
 fn draw(ctx: &egui::Context, hud: &Hud) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new("viewer-hud"),
+    ));
+    let mut bounds = ctx.content_rect().shrink(10.0);
     if !hud.visible {
+        bounds.set_top(bounds.bottom() - 36.0);
         panel(
-            ctx,
-            "viewer-hint",
-            Align2::LEFT_BOTTOM,
-            [10.0_f32, -10.0_f32],
-        )
-        .show(ctx, |ui| {
-            ui.label(RichText::new("H: show HUD").color(Color32::from_white_alpha(160)));
-        });
+            &painter,
+            bounds,
+            std::iter::once(("", "H to show HUD")),
+            false,
+        );
         return;
     }
-    panel(ctx, "viewer-status", Align2::LEFT_TOP, [10.0_f32, 10.0_f32]).show(ctx, |ui| {
-        egui::Grid::new("viewer-status-grid")
-            .num_columns(2)
-            .spacing([12.0_f32, 2.0_f32])
-            .show(ui, |ui| {
-                for (k, v) in &hud.rows {
-                    ui.label(RichText::new(k).color(Color32::from_gray(170)));
-                    let text = RichText::new(v).color(Color32::WHITE);
-                    if k == "error" {
-                        ui.label(text.color(Color32::LIGHT_RED));
-                    } else {
-                        ui.label(text);
-                    }
-                    ui.end_row();
-                }
-            });
-    });
-    panel(ctx, "viewer-help", Align2::RIGHT_TOP, [-10.0_f32, 10.0_f32]).show(ctx, |ui| {
-        egui::Grid::new("viewer-help-grid")
-            .num_columns(2)
-            .spacing([12.0_f32, 1.0_f32])
-            .show(ui, |ui| {
-                for (k, v) in HELP {
-                    ui.label(RichText::new(*k).monospace().color(Color32::from_gray(220)));
-                    ui.label(RichText::new(*v).color(Color32::from_gray(170)));
-                    ui.end_row();
-                }
-            });
-    });
+    // Give the status panel priority when a narrow window cannot
+    // accommodate the keyboard reference beside it.
+    if bounds.width() >= 605.0 {
+        let mut help = bounds;
+        help.set_left(bounds.right() - 300.0);
+        panel(&painter, help, HELP.iter().copied(), true);
+        bounds.set_right(help.left() - 10.0);
+    }
+    panel(
+        &painter,
+        bounds,
+        hud.rows.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        false,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn static_model_has_a_hud_on_its_first_presentation() {
+        let ctx = egui::Context::default();
+        let mut hud = Hud {
+            rows: vec![
+                ("file".into(), "test.stl".into()),
+                ("error".into(), "missing texture".into()),
+            ],
+            ..Hud::default()
+        };
+        for visible in [true, false, true] {
+            hud.visible = visible;
+            let frame = ctx.run_ui(Default::default(), |ui| draw(ui.ctx(), &hud));
+            let meshes = ctx.tessellate(frame.shapes, frame.pixels_per_point);
+            assert!(
+                !meshes.is_empty(),
+                "no visible content for HUD visible={visible}"
+            );
+        }
+    }
 }

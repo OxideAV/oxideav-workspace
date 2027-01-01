@@ -397,6 +397,7 @@ mod tests {
             scene,
             "cube.stl",
             crate::viewer::texture_resolver("cube.stl"),
+            "auto",
         )
         .unwrap();
         assert_eq!(fe.stage, 4);
