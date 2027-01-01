@@ -15,9 +15,7 @@ use std::time::Duration;
 use oxideav_core::{AudioFrame, ChannelLayout, CodecParameters, Error, Result, SampleFormat};
 
 use crate::drivers::audio_convert::LinearResampler;
-use crate::drivers::audio_routing::{
-    DownmixPolicy, HeadphoneStatus, apply_routing, decide_routing,
-};
+use crate::drivers::audio_routing::{AudioRouter, DownmixPolicy, HeadphoneStatus, decide_routing};
 use crate::drivers::engine::AudioEngine;
 use crate::drivers::sdl2_loader::{self as ldr, SDL_AudioDeviceID, SDL_AudioSpec, Sdl2Lib};
 use crate::drivers::sdl2_root::{self, SubsystemGuard};
@@ -47,6 +45,7 @@ pub struct SdlAudioEngine {
     src_format: SampleFormat,
     src_channels: u16,
     src_sample_rate: u32,
+    router: AudioRouter,
     resampler: LinearResampler,
 }
 
@@ -118,6 +117,7 @@ impl SdlAudioEngine {
             src_format: SampleFormat::F32,
             src_channels,
             src_sample_rate: sample_rate,
+            router: AudioRouter::default(),
             resampler: LinearResampler::default(),
         })
     }
@@ -148,9 +148,11 @@ impl AudioEngine for SdlAudioEngine {
             HeadphoneStatus::Unknown,
             self.policy,
         );
-        let mut buf = apply_routing(frame, self.src_format, self.src_channels, layout, routing);
+        let buf = self
+            .router
+            .route(frame, self.src_format, self.src_channels, layout, routing);
         let final_buf = self.resampler.process(
-            &mut buf,
+            buf,
             self.src_sample_rate,
             self.sample_rate,
             self.output_channels as usize,

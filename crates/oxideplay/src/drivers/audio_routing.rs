@@ -7,7 +7,7 @@
 
 use oxideav_core::{AudioFrame, ChannelLayout, ChannelPosition, Error, Result, SampleFormat};
 
-use crate::drivers::audio_convert::to_f32_interleaved;
+use crate::drivers::audio_convert::interleave;
 
 /// User-facing downmix mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,80 +209,135 @@ pub fn decide_routing(
     }
 }
 
-/// Convert once, then mix in place when the output fits in the input.
-/// Build coefficients once per packet, outside the sample loop.
-pub fn apply_routing(
-    frame: &AudioFrame,
-    src_format: SampleFormat,
-    src_channels: u16,
-    layout: ChannelLayout,
-    routing: Routing,
-) -> Vec<f32> {
-    let mut samples = to_f32_interleaved(frame, src_format, src_channels, src_channels);
-    let Routing::Downmix { mode, out_channels } = routing else {
-        return samples;
-    };
-    let src = usize::from(src_channels.max(1));
-    let dst = usize::from(out_channels.max(1));
-    if dst <= 2 && src >= dst {
-        let named = !layout.positions().is_empty();
-        let mean = dst == 1 || mode == DownmixMode::Average || !named;
-        let voices = (0..src)
-            .filter(|&c| !layout.position(c).is_some_and(|p| p.is_lfe()))
-            .count()
-            .max(1);
-        let weights: Vec<_> = (0..src)
+/// Scratch space and speaker coefficients belong to the output device.
+/// Rebuild the matrix when the source or routing decision changes.
+#[derive(Default)]
+pub struct AudioRouter {
+    samples: Vec<f32>,
+    mapped: Vec<f32>,
+    plan: Option<(MixKey, Mix)>,
+}
+
+type MixKey = (u16, ChannelLayout, Routing);
+
+enum Mix {
+    Stereo { weights: Vec<[f32; 2]>, mean: bool },
+    Map(Vec<Option<usize>>),
+}
+
+impl Mix {
+    fn new(src: usize, layout: ChannelLayout, mode: DownmixMode, out_channels: u16) -> Self {
+        let dst = usize::from(out_channels.max(1));
+        if dst <= 2 && src >= dst {
+            let named = !layout.positions().is_empty();
+            let mean = dst == 1 || mode == DownmixMode::Average || !named;
+            let voices = (0..src)
+                .filter(|&c| !layout.position(c).is_some_and(|p| p.is_lfe()))
+                .count()
+                .max(1);
+            let weights: Vec<_> = (0..src)
+                .map(|i| {
+                    let pos = layout.position(i);
+                    if pos.is_some_and(|p| p.is_lfe()) {
+                        [0.0; 2]
+                    } else if mean {
+                        [1.0 / voices as f32; 2]
+                    } else {
+                        stereo_weights(pos, mode)
+                    }
+                })
+                .collect();
+            return Self::Stereo { weights, mean };
+        }
+        // For wider devices, route by speaker position. Keep LFE in its
+        // correct slot when reducing a height layout to its base speakers.
+        let dest = ChannelLayout::from_count(out_channels);
+        let mapping: Vec<_> = (0..dst)
             .map(|i| {
-                let pos = layout.position(i);
-                if pos.is_some_and(|p| p.is_lfe()) {
-                    [0.0; 2]
-                } else if mean {
-                    [1.0 / voices as f32; 2]
-                } else {
-                    stereo_weights(pos, mode)
+                if layout.positions().is_empty() || dest.positions().is_empty() {
+                    return (i < src).then_some(i);
                 }
+                dest.position(i).and_then(|pos| layout.index_of(pos))
             })
             .collect();
-        for frame in 0..samples.len() / src {
-            let current = &samples[frame * src..][..src];
-            let mut l = 0.0;
-            let mut r = 0.0;
-            for (&value, &[left, right]) in current.iter().zip(&weights) {
-                l += value * left;
-                r += value * right;
+        Self::Map(mapping)
+    }
+}
+
+impl AudioRouter {
+    pub fn route(
+        &mut self,
+        frame: &AudioFrame,
+        format: SampleFormat,
+        channels: u16,
+        layout: ChannelLayout,
+        routing: Routing,
+    ) -> &mut [f32] {
+        let samples = &mut self.samples;
+        interleave(frame, format, channels, samples);
+        let Routing::Downmix { mode, out_channels } = routing else {
+            return samples;
+        };
+        let src = usize::from(channels.max(1));
+        let dst = usize::from(out_channels.max(1));
+        let key = (channels, layout, routing);
+        if self.plan.as_ref().is_none_or(|(prior, _)| *prior != key) {
+            self.plan = Some((key, Mix::new(src, layout, mode, out_channels)));
+        }
+        match &self.plan.as_ref().unwrap().1 {
+            Mix::Stereo { weights, mean } => {
+                // Let the compiler unroll common surround layouts.
+                match (src, dst, *mean) {
+                    (6, 2, false) => mix_stereo(samples, weights, 6, 2, false),
+                    (8, 2, false) => mix_stereo(samples, weights, 8, 2, false),
+                    _ => mix_stereo(samples, weights, src, dst, *mean),
+                }
+                samples.truncate(samples.len() / src * dst);
+                samples
             }
-            samples[frame * dst] = if mean { l } else { soft_clip(l) };
-            if dst == 2 {
-                samples[frame * dst + 1] = if mean { r } else { soft_clip(r) };
+            Mix::Map(_) if src == 1 && dst == 2 => {
+                // Expand in reverse so the source stays intact until read.
+                let len = samples.len();
+                samples.resize(len * 2, 0.0);
+                for i in (0..len).rev() {
+                    let value = samples[i];
+                    samples[i * 2] = value;
+                    samples[i * 2 + 1] = value;
+                }
+                samples
+            }
+            Mix::Map(mapping) => {
+                self.mapped.clear();
+                self.mapped.reserve(samples.len() / src * dst);
+                for input in samples.chunks_exact(src) {
+                    self.mapped.extend(
+                        mapping
+                            .iter()
+                            .map(|idx| idx.and_then(|i| input.get(i)).copied().unwrap_or_default()),
+                    );
+                }
+                &mut self.mapped
             }
         }
-        samples.truncate(samples.len() / src * dst);
-        return samples;
     }
+}
 
-    // For wider devices, route by speaker position. Keep LFE in its
-    // correct slot when reducing a height layout to its base speakers.
-    let dest = ChannelLayout::from_count(out_channels);
-    let mapping: Vec<_> = (0..dst)
-        .map(|i| {
-            if src == 1 && dst == 2 {
-                return Some(0);
-            }
-            if layout.positions().is_empty() || dest.positions().is_empty() {
-                return (i < src).then_some(i);
-            }
-            dest.position(i).and_then(|pos| layout.index_of(pos))
-        })
-        .collect();
-    let mut out = Vec::with_capacity(samples.len() / src * dst);
-    for input in samples.chunks_exact(src) {
-        out.extend(
-            mapping
-                .iter()
-                .map(|idx| idx.and_then(|i| input.get(i)).copied().unwrap_or_default()),
-        );
+#[inline]
+fn mix_stereo(samples: &mut [f32], weights: &[[f32; 2]], src: usize, dst: usize, mean: bool) {
+    let weights = &weights[..src];
+    for frame in 0..samples.len() / src {
+        let current = &samples[frame * src..][..src];
+        let mut l = 0.0;
+        let mut r = 0.0;
+        for (&value, &[left, right]) in current.iter().zip(weights) {
+            l += value * left;
+            r += value * right;
+        }
+        samples[frame * dst] = if mean { l } else { soft_clip(l) };
+        if dst == 2 {
+            samples[frame * dst + 1] = if mean { r } else { soft_clip(r) };
+        }
     }
-    out
 }
 
 fn stereo_weights(pos: Option<ChannelPosition>, mode: DownmixMode) -> [f32; 2] {
@@ -461,6 +516,50 @@ mod tests {
                 out_channels: 5
             }
         );
+    }
+
+    fn apply_routing(
+        frame: &AudioFrame,
+        format: SampleFormat,
+        channels: u16,
+        layout: ChannelLayout,
+        routing: Routing,
+    ) -> Vec<f32> {
+        AudioRouter::default()
+            .route(frame, format, channels, layout, routing)
+            .to_vec()
+    }
+
+    #[test]
+    fn route_changes_rebuild_the_matrix_and_discard_old_samples() {
+        let mut router = AudioRouter::default();
+        let frame = make_frame(6, &[0.2, 0.1, 0.3, 0.9, 0.4, 0.5]);
+        for (mode, out_channels) in [
+            (DownmixMode::LoRo, 2),
+            (DownmixMode::LtRt, 2),
+            (DownmixMode::Average, 5),
+            (DownmixMode::Average, 1),
+        ] {
+            let routing = Routing::Downmix { mode, out_channels };
+            let expected = apply_routing(
+                &frame,
+                SampleFormat::F32,
+                6,
+                ChannelLayout::Surround51,
+                routing,
+            );
+            for _ in 0..2 {
+                let actual = router.route(
+                    &frame,
+                    SampleFormat::F32,
+                    6,
+                    ChannelLayout::Surround51,
+                    routing,
+                );
+                assert_eq!(actual, expected);
+                actual.fill(0.0);
+            }
+        }
     }
 
     fn make_frame(channels: u16, planar_samples: &[f32]) -> AudioFrame {

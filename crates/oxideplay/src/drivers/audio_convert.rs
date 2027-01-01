@@ -78,10 +78,6 @@ fn pick_format(bps: usize, planar: bool, prefer_float: bool) -> Option<SampleFor
 /// Out-of-bounds reads return `0.0` rather than panicking — the audio
 /// thread shouldn't take down the whole player on a single malformed
 /// frame.
-///
-/// Pulled out of `to_f32_interleaved` so the surround-aware routing
-/// module can reuse the per-sample decoder without going through the
-/// implicit channel-count adjustment.
 pub fn sample_to_f32(
     frame: &AudioFrame,
     format: SampleFormat,
@@ -170,87 +166,84 @@ pub fn sample_to_f32(
     }
 }
 
-/// Convert any [`AudioFrame`] payload to f32 interleaved at
-/// `out_channels` (1 = mono, 2 = stereo). `src_format` and
-/// `src_channels` describe the upstream stream's shape (off
-/// `CodecParameters`, no longer per-frame). Mono destination averages
-/// input channels; stereo destination duplicates mono or picks the
-/// first two channels verbatim.
-///
-/// **Note:** for surround-aware downmix (LoRo / LtRt / Binaural)
-/// callers should go through `audio_routing::apply_routing` instead.
-/// This function remains the simple count-adjusting fallback used by
-/// the SDL2 audio engine.
-pub fn to_f32_interleaved(
+/// Write the original channels interleaved, reusing the device's
+/// staging buffer. Speaker selection and downmix happen after this.
+pub fn interleave(
     frame: &AudioFrame,
     src_format: SampleFormat,
     src_channels: u16,
-    out_channels: u16,
-) -> Vec<f32> {
-    let in_ch = src_channels.max(1) as usize;
+    out: &mut Vec<f32>,
+) {
+    let channels = src_channels.max(1) as usize;
     let n = frame.samples as usize;
-    let out_ch = out_channels.max(1) as usize;
     let format = reconcile_format(frame, src_format, src_channels);
-    // Select the decoder once per buffer in the common passthrough case.
-    // Keep the checked per-sample path for truncated planes and mixing.
-    if in_ch == out_ch
-        && !format.is_planar()
+    out.clear();
+    out.reserve(n * channels);
+    let bytes = n * format.bytes_per_sample();
+    if !format.is_planar()
         && let Some(data) = frame
             .data
             .first()
-            .and_then(|buf| buf.get(..n * in_ch * format.bytes_per_sample()))
+            .and_then(|buf| buf.get(..bytes * channels))
     {
         match format {
-            SampleFormat::F32 => {
-                return data
-                    .as_chunks::<4>()
+            SampleFormat::F32 => out.extend(
+                data.as_chunks::<4>()
                     .0
                     .iter()
                     .copied()
-                    .map(f32::from_le_bytes)
-                    .collect();
-            }
-            SampleFormat::S16 => {
-                return data
-                    .as_chunks::<2>()
+                    .map(f32::from_le_bytes),
+            ),
+            SampleFormat::S16 => out.extend(
+                data.as_chunks::<2>()
                     .0
                     .iter()
-                    .map(|&b| i16::from_le_bytes(b) as f32 / 32768.0)
-                    .collect();
-            }
-            SampleFormat::S32 => {
-                return data
-                    .as_chunks::<4>()
+                    .map(|&b| i16::from_le_bytes(b) as f32 / 32768.0),
+            ),
+            SampleFormat::S32 => out.extend(
+                data.as_chunks::<4>()
                     .0
                     .iter()
-                    .map(|&b| i32::from_le_bytes(b) as f32 / 2_147_483_648.0)
-                    .collect();
-            }
+                    .map(|&b| i32::from_le_bytes(b) as f32 / 2_147_483_648.0),
+            ),
+            SampleFormat::S24 => out.extend(
+                data.as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|&[a, b, c]| i32::from_le_bytes([0, a, b, c]) as f32 / 2_147_483_648.0),
+            ),
+            SampleFormat::U8 => out.extend(data.iter().map(|&b| (b as f32 - 128.0) / 128.0)),
+            _ => {}
+        }
+    } else if channels == 2
+        && format.is_planar()
+        && let [l, r] = frame.data.as_slice()
+        && let (Some(l), Some(r)) = (l.get(..bytes), r.get(..bytes))
+    {
+        match format {
+            SampleFormat::F32P => stereo(l, r, out, f32::from_le_bytes),
+            SampleFormat::S16P => stereo(l, r, out, |b| i16::from_le_bytes(b) as f32 / 32768.0),
+            SampleFormat::S32P => stereo(l, r, out, |b| {
+                i32::from_le_bytes(b) as f32 / 2_147_483_648.0
+            }),
+            SampleFormat::F64P => stereo(l, r, out, |b| f64::from_le_bytes(b) as f32),
             _ => {}
         }
     }
-    let mut out = Vec::with_capacity(n * out_ch);
-
-    // Up/down-mix by duplicating or averaging channels.
-    for i in 0..n {
-        for oc in 0..out_ch {
-            let src_ch = if in_ch == 1 {
-                0
-            } else if out_ch == 1 {
-                // Mono: average input channels.
-                let mut acc = 0.0f32;
-                for ic in 0..in_ch {
-                    acc += sample_to_f32(frame, format, src_channels, ic, i);
-                }
-                out.push(acc / in_ch as f32);
-                continue;
-            } else {
-                oc.min(in_ch - 1)
-            };
-            out.push(sample_to_f32(frame, format, src_channels, src_ch, i));
+    if out.is_empty() {
+        // Also handles short and absent planes, substituting silence.
+        for i in 0..n {
+            for ch in 0..channels {
+                out.push(sample_to_f32(frame, format, src_channels, ch, i));
+            }
         }
     }
-    out
+}
+
+fn stereo<const N: usize>(l: &[u8], r: &[u8], out: &mut Vec<f32>, decode: impl Fn([u8; N]) -> f32) {
+    for (&a, &b) in l.as_chunks::<N>().0.iter().zip(r.as_chunks::<N>().0) {
+        out.extend_from_slice(&[decode(a), decode(b)]);
+    }
 }
 
 /// Streaming linear interpolation for playback. Each incoming sample
@@ -329,6 +322,47 @@ impl LinearResampler {
 mod tests {
     use super::*;
 
+    fn converted(frame: &AudioFrame, format: SampleFormat, channels: u16) -> Vec<f32> {
+        let mut out = Vec::new();
+        interleave(frame, format, channels, &mut out);
+        out
+    }
+
+    #[test]
+    fn interleave_reuses_storage_and_matches_scalar_samples() {
+        let mut out = Vec::new();
+        for format in [
+            SampleFormat::S24,
+            SampleFormat::U8,
+            SampleFormat::F32P,
+            SampleFormat::F64P,
+            SampleFormat::S16P,
+            SampleFormat::S32P,
+        ] {
+            let planes = if format.is_planar() { 2 } else { 1 };
+            let len = 37 * 2 * format.bytes_per_sample() / planes;
+            let frame = AudioFrame {
+                pts: None,
+                samples: 37,
+                data: (0..planes)
+                    .map(|p| (0..len).map(|i| (i * 37 + 95 * p) as u8).collect())
+                    .collect(),
+            };
+            interleave(&frame, format, 2, &mut out);
+            let addr = out.as_ptr();
+            interleave(&frame, format, 2, &mut out);
+            assert_eq!(addr, out.as_ptr());
+            assert_eq!(out.len(), 74);
+            for (i, s) in out.iter().enumerate() {
+                assert_eq!(
+                    s.to_bits(),
+                    sample_to_f32(&frame, format, 2, i % 2, i / 2).to_bits(),
+                    "{format:?} at {i}"
+                );
+            }
+        }
+    }
+
     fn s16_stereo_frame(samples: usize) -> AudioFrame {
         // 1024 stereo S16 samples = 4096 bytes — the AAC default-mismatch case.
         let mut data = vec![0u8; samples * 2 * 2];
@@ -364,13 +398,13 @@ mod tests {
     }
 
     #[test]
-    fn to_f32_interleaved_does_not_panic_on_aac_style_default_mismatch() {
+    fn interleave_does_not_panic_on_aac_style_default_mismatch() {
         // Regression test for the panic at audio_convert.rs:74 reading
         // `frame.data[0][4096]` against a 4096-byte buffer when the
         // cached SampleFormat (F32) over-strided into an actual-S16
         // payload.
         let frame = s16_stereo_frame(1024);
-        let out = to_f32_interleaved(&frame, SampleFormat::F32, 2, 2);
+        let out = converted(&frame, SampleFormat::F32, 2);
         assert_eq!(out.len(), 1024 * 2);
     }
 
@@ -400,7 +434,7 @@ mod tests {
             let reference: Vec<_> = (0..255)
                 .map(|i| sample_to_f32(&frame, format, 3, i % 3, i / 3))
                 .collect();
-            assert_eq!(to_f32_interleaved(&frame, format, 3, 3), reference);
+            assert_eq!(converted(&frame, format, 3), reference);
         }
     }
 
@@ -421,13 +455,13 @@ mod tests {
             ],
         };
         assert_eq!(
-            to_f32_interleaved(&planar, SampleFormat::F32, 2, 2),
+            converted(&planar, SampleFormat::F32, 2),
             [0.25, -0.5, 0.75, -1.0]
         );
         let packed = s16_stereo_frame(3);
         assert_eq!(
-            to_f32_interleaved(&packed, SampleFormat::S16P, 2, 2),
-            to_f32_interleaved(&packed, SampleFormat::S16, 2, 2)
+            converted(&packed, SampleFormat::S16P, 2),
+            converted(&packed, SampleFormat::S16, 2)
         );
         let short = AudioFrame {
             samples: 2,
@@ -435,7 +469,7 @@ mod tests {
             data: vec![vec![0, 64, 0, 128], vec![0, 32]],
         };
         assert_eq!(
-            to_f32_interleaved(&short, SampleFormat::F32, 2, 2),
+            converted(&short, SampleFormat::F32, 2),
             [0.5, 0.25, -1.0, 0.0]
         );
     }

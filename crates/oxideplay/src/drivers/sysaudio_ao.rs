@@ -25,8 +25,8 @@
 //!
 //! [`audio_routing`]: crate::drivers::audio_routing
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use oxideav_core::{AudioFrame, ChannelLayout, Error, Result};
@@ -39,7 +39,7 @@ use ringbuf::{
 use crate::audio_output::AudioOutput;
 use crate::drivers::audio_convert::LinearResampler;
 use crate::drivers::audio_routing::{
-    DownmixPolicy, HeadphoneStatus, Routing, apply_routing, decide_routing,
+    AudioRouter, DownmixPolicy, HeadphoneStatus, Routing, decide_routing,
 };
 use crate::drivers::engine::AudioEngine;
 use crate::drivers::headphones_macos;
@@ -83,6 +83,7 @@ pub struct SysAudioEngine {
     /// Latches; after this `pause()` / `play()` pass through to the
     /// stream unchanged.
     preroll_done: bool,
+    router: AudioRouter,
     resampler: LinearResampler,
 
     /// Name of the sysaudio backend we landed on (e.g. `"pulse"`,
@@ -107,10 +108,7 @@ pub struct SysAudioEngine {
     source_layout_override: Option<ChannelLayout>,
     /// Cached headphone status — refreshed on a slow tick rather than
     /// per-frame to keep the HAL queries off the hot path.
-    headphones: Arc<Mutex<HeadphoneStatus>>,
-    /// Last-time we polled the headphone status. The engine reads
-    /// `headphones` every `queue` (cheap mutex), and re-polls only
-    /// when the timestamp is older than [`HEADPHONE_POLL_INTERVAL`].
+    headphones: HeadphoneStatus,
     last_headphone_poll: Instant,
     /// Cached routing decision keyed on (source layout, device
     /// channels, headphone status, policy). Recomputed when any of
@@ -303,12 +301,13 @@ impl SysAudioEngine {
             user_paused: false,
             preroll_target,
             preroll_done: false,
+            router: AudioRouter::default(),
             resampler: LinearResampler::default(),
             backend_name: driver.name(),
             callback_ran,
             downmix_policy: DownmixPolicy::Auto,
             source_layout_override: None,
-            headphones: Arc::new(Mutex::new(initial_headphones)),
+            headphones: initial_headphones,
             last_headphone_poll: Instant::now(),
             cached_routing: None,
             // Defaults; the engine pushes the real values in via
@@ -357,17 +356,10 @@ impl SysAudioEngine {
     fn current_routing(&mut self, src_layout: ChannelLayout) -> Routing {
         // Slow-tick headphone refresh.
         if self.last_headphone_poll.elapsed() >= HEADPHONE_POLL_INTERVAL {
-            let h = headphones_macos::probe();
-            if let Ok(mut g) = self.headphones.lock() {
-                *g = h;
-            }
+            self.headphones = headphones_macos::probe();
             self.last_headphone_poll = Instant::now();
         }
-        let headphones = self
-            .headphones
-            .lock()
-            .map(|g| *g)
-            .unwrap_or(HeadphoneStatus::Unknown);
+        let headphones = self.headphones;
         let key = (
             src_layout,
             self.device_channels,
@@ -417,9 +409,11 @@ impl AudioEngine for SysAudioEngine {
             .filter(|l| l.channel_count() == self.src_channels)
             .unwrap_or_else(|| ChannelLayout::from_count(self.src_channels));
         let routing = self.current_routing(layout);
-        let mut buf = apply_routing(frame, self.src_format, self.src_channels, layout, routing);
+        let buf = self
+            .router
+            .route(frame, self.src_format, self.src_channels, layout, routing);
         let buf = self.resampler.process(
-            &mut buf,
+            buf,
             self.src_sample_rate,
             self.device_rate,
             self.device_channels as usize,
@@ -523,15 +517,11 @@ impl AudioEngine for SysAudioEngine {
             }
             None => "routing pending".to_string(),
         };
-        let headphones = self
-            .headphones
-            .lock()
-            .map(|g| match *g {
-                HeadphoneStatus::Yes => "headphones",
-                HeadphoneStatus::No => "speakers",
-                HeadphoneStatus::Unknown => "output: unknown",
-            })
-            .unwrap_or("output: ?");
+        let headphones = match self.headphones {
+            HeadphoneStatus::Yes => "headphones",
+            HeadphoneStatus::No => "speakers",
+            HeadphoneStatus::Unknown => "output: unknown",
+        };
         format!(
             "sysaudio/{} @ {} Hz {}ch f32 — {headphones}, {routing_note} — latency: {}",
             self.backend_name,
@@ -569,15 +559,67 @@ impl AudioEngine for SysAudioEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(target_os = "linux", not(miri)))]
     #[test]
-    fn channels_are_no_longer_clamped_to_two() {
-        // Just confirm the channel-count plumbing accepts >2. We can't
-        // open a real device in CI; this is a compile/sanity check
-        // that nothing in the pre-open path silently drops higher
-        // channel counts. Pre-Part-C this clamped to 2.
-        let want = 6u16;
-        let clamped = want.clamp(1, 8);
-        assert_eq!(clamped, 6, "regression: stereo clamp restored");
+    fn virtual_surround_playback_resamples_and_skips_pre_seek_audio() {
+        use crate::drivers::audio_routing::DownmixMode;
+        use oxideav_core::{CodecId, CodecParameters, SampleFormat};
+        let Some(driver) = sysaudio::driver_by_name("alsa") else {
+            return;
+        };
+        let null = sysaudio::Device::new("null".into(), "Discard".into(), false);
+        if matches!(
+            driver.preferred_format(Some(&null)),
+            Err(sysaudio::Error::LibraryLoad { .. } | sysaudio::Error::DeviceOpen { .. })
+        ) {
+            eprintln!("Skipping audio playback test because the ALSA null PCM is unavailable");
+            return;
+        }
+        let output = AudioOutput::new("alsa", Some("alsa:null"), Some(256)).unwrap();
+        let native = SysAudioEngine::open_output(output, 48_000, 6, DownmixPolicy::Forbid).unwrap();
+        assert_eq!(native.device_channels, 6);
+        drop(native);
+
+        let mut engine =
+            SysAudioEngine::open_output(output, 48_000, 6, DownmixPolicy::Force(DownmixMode::LoRo))
+                .unwrap();
+        assert_eq!(engine.device_channels, 2);
+        assert!(engine.info().contains("routing pending"));
+        engine.set_paused(true);
+        engine.set_paused(true);
+        engine.set_volume(2.0);
+        assert_eq!(engine.volume.load(Ordering::Relaxed), 1.0f32.to_bits());
+        engine.set_volume(0.5);
+
+        let mut params = CodecParameters::audio(CodecId::new("pcm_s16le"));
+        params.sample_rate = Some(24_000);
+        params.sample_format = Some(SampleFormat::S16);
+        params.channel_layout = Some(ChannelLayout::Surround51);
+        engine.set_source_audio_params(&params);
+        let frame = AudioFrame {
+            pts: None,
+            samples: 480,
+            data: vec![vec![1; 480 * 6 * 2]],
+        };
+        let capacity = engine.audio_headroom_samples();
+        engine.queue(&frame).unwrap();
+        assert_eq!(engine.audio_queue_len_samples(), 960);
+        assert_eq!(engine.audio_headroom_samples(), capacity - 960);
+        assert!(engine.info().contains("downmix"));
+        engine.flush();
+        engine.queue(&frame).unwrap();
+        engine.finish_preroll();
+        assert_eq!(engine.master_clock_pos(), Duration::ZERO);
+        engine.set_paused(false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while engine.master_clock_pos() == Duration::ZERO || engine.audio_queue_len_samples() > 0 {
+            assert!(Instant::now() < deadline, "ALSA null PCM did not drain");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        engine.set_paused(true);
+        assert_eq!(engine.samples_played.load(Ordering::Relaxed), 960);
+        assert_eq!(engine.master_clock_pos(), Duration::from_millis(20));
+        assert_eq!(engine.audio_headroom_samples(), capacity);
     }
 
     /// A flush drops what was queued before it and nothing queued
