@@ -1,7 +1,12 @@
 //! Plain-text sidecar subtitles. The presentation clock already accounts
 //! for seeking, pause and the input's non-zero starting timestamp.
 
-use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use oxideav_core::{Error, Result};
 use oxideav_subtitle::{ass_script, ir, sami, srt, ttml, webvtt};
@@ -11,7 +16,9 @@ pub struct Subtitles {
     labels: Vec<Arc<str>>,
     // Time, entering/leaving, cue index. End events precede starts.
     changes: Vec<(i64, bool, usize)>,
-    delay_us: i64,
+    initial_ms: i64,
+    delay_ms: i64,
+    last_adjustment: Option<Instant>,
     hidden: bool,
     next: usize,
     active: BTreeSet<usize>,
@@ -45,7 +52,8 @@ impl Subtitles {
         };
         track.cues.sort_by_key(|cue| cue.start_us);
         let mut subs = Self {
-            delay_us: delay_ms.saturating_mul(1000),
+            initial_ms: delay_ms,
+            delay_ms,
             ..Self::default()
         };
         for cue in track.cues {
@@ -73,6 +81,23 @@ impl Subtitles {
         self.hidden = !self.hidden;
     }
 
+    /// A positive delta moves the cue later. Reset to the original
+    /// command-line offset without disturbing playback or visibility.
+    pub fn adjust_delay(&mut self, delta_ms: Option<i64>) {
+        self.delay_ms = match delta_ms {
+            Some(delta) => self.delay_ms.saturating_add(delta),
+            None => self.initial_ms,
+        };
+        self.last_adjustment = Some(Instant::now());
+    }
+
+    /// Use wall time for feedback so it also disappears when paused.
+    pub fn delay_feedback(&self) -> Option<i64> {
+        self.last_adjustment
+            .filter(|t| t.elapsed() < Duration::from_secs(2))
+            .map(|_| self.delay_ms)
+    }
+
     /// Walk only the boundaries crossed, in either direction. Reuse
     /// the current text on all ticks within a stable set of cues.
     pub fn at(&mut self, position: Duration) -> Option<Arc<str>> {
@@ -81,7 +106,7 @@ impl Subtitles {
         }
         let t = i64::try_from(position.as_micros())
             .unwrap_or(i64::MAX)
-            .saturating_sub(self.delay_us);
+            .saturating_sub(self.delay_ms.saturating_mul(1000));
         let before = self.next;
         while self.next > 0 && self.changes[self.next - 1].0 > t {
             self.next -= 1;
@@ -147,6 +172,30 @@ mod tests {
         ] {
             assert_eq!(s.at(D::from_millis(ms)).as_deref(), expected);
         }
+    }
+
+    #[test]
+    fn live_delay_updates_cross_cues_on_a_paused_frame() {
+        let mut s =
+            Subtitles::parse("vtt", b"WEBVTT\n\n00:00.500 --> 00:01.000\nOne\n", -150).unwrap();
+        let time = D::from_millis(350);
+        assert_eq!(s.at(time).as_deref(), Some("One"));
+        assert_eq!(s.delay_feedback(), None);
+        s.adjust_delay(Some(100));
+        assert_eq!(s.delay_feedback(), Some(-50));
+        assert_eq!(s.at(time), None);
+        s.adjust_delay(Some(-200));
+        assert_eq!(s.at(time).as_deref(), Some("One"));
+        s.toggle();
+        s.adjust_delay(None);
+        assert_eq!(s.delay_feedback(), Some(-150));
+        assert_eq!(s.at(time), None);
+        s.toggle();
+        assert_eq!(s.at(time).as_deref(), Some("One"));
+        s.last_adjustment = Some(Instant::now() - D::from_secs(3));
+        assert_eq!(s.delay_feedback(), None);
+        s.adjust_delay(Some(i64::MIN));
+        assert_eq!(s.at(time), None);
     }
 
     #[test]

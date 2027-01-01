@@ -53,3 +53,39 @@ fn dummy_sdl_devices_play_audio_and_video_together() {
     assert!(log.contains("vo: sdl2"), "{log}");
     assert!(log.contains("ao: sdl2"), "{log}");
 }
+
+/// Set OXIDEPLAY_TEST_DISPLAY to a private X11 display (for example,
+/// Xvfb's :99) on a machine with a wgpu adapter. Keep normal test
+/// runs independent of the user's desktop.
+#[cfg(all(oxideplay_egui, target_os = "linux"))]
+#[test]
+fn winit_plays_a_subtitled_clip_on_a_virtual_display() {
+    let Some(display) = std::env::var_os("OXIDEPLAY_TEST_DISPLAY") else {
+        eprintln!("Skipping winit playback without OXIDEPLAY_TEST_DISPLAY");
+        return;
+    };
+    let output = Command::new(env!("CARGO_BIN_EXE_oxideplay"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("DISPLAY", display)
+        .env_remove("WAYLAND_DISPLAY")
+        .args([
+            "--no-hwaccel",
+            "--ao",
+            "none",
+            "--vo",
+            "winit",
+            "--subtitles",
+            "tests/fixtures/window.vtt",
+            "--subtitle-delay",
+            "-100",
+            "../oxideav-cli/tests/fixtures/h264_64x48_two_flac.mkv",
+        ])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    assert!(
+        log.contains("vo: winit+wgpu") && log.contains("surface:"),
+        "{log}"
+    );
+}

@@ -43,6 +43,8 @@ pub struct OverlayState {
     pub subtitle: Option<std::sync::Arc<str>>,
     #[cfg(oxideplay_egui)]
     pub captions_enabled: Option<bool>,
+    #[cfg(oxideplay_egui)]
+    pub subtitle_delay_feedback: Option<i64>,
     /// The overlay disables the seek bar after a failed seek.
     pub seekable: bool,
 }
@@ -81,6 +83,9 @@ pub enum PlayerEvent {
     ToggleMute,
     #[cfg(oxideplay_egui)]
     ToggleSubtitles,
+    /// Millisecond delta, or `None` to restore the initial offset.
+    #[cfg(oxideplay_egui)]
+    SubtitleDelay(Option<i64>),
 }
 
 /// Direction for relative seeks.

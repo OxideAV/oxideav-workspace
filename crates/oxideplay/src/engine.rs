@@ -1484,6 +1484,12 @@ impl PlayerEngine {
                     subtitles.toggle();
                 }
             }
+            #[cfg(oxideplay_egui)]
+            PlayerEvent::SubtitleDelay(delta) => {
+                if let Some(subtitles) = self.subtitles.as_mut() {
+                    subtitles.adjust_delay(delta);
+                }
+            }
             PlayerEvent::ToggleMute => {
                 self.muted = !self.muted;
                 if self.muted {
@@ -1523,6 +1529,8 @@ impl PlayerEngine {
             subtitle: self.subtitles.as_mut().and_then(|s| s.at(position)),
             #[cfg(oxideplay_egui)]
             captions_enabled: self.subtitles.as_ref().map(|s| s.enabled()),
+            #[cfg(oxideplay_egui)]
+            subtitle_delay_feedback: self.subtitles.as_ref().and_then(|s| s.delay_feedback()),
             duration: self.duration,
             volume: self.volume,
             muted: self.muted,

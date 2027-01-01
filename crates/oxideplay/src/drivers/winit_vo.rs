@@ -179,11 +179,6 @@ impl ApplicationHandler for WinitApp {
                 // chrome. Check the logical key so AZERTY/DVORAK
                 // layouts bind the letter F rather than the physical
                 // position of "f" on a US keyboard.
-                #[cfg(oxideplay_egui)]
-                if is_logical_char(&key, 'c') {
-                    self.pending.push(PlayerEvent::ToggleSubtitles);
-                    return;
-                }
                 if is_logical_char(&key, 'f') {
                     if let Some(w) = self.window.as_ref() {
                         let next = if w.fullscreen().is_some() {
@@ -231,6 +226,16 @@ impl WinitApp {
 }
 
 fn map_key(ev: &KeyEvent) -> Option<PlayerEvent> {
+    #[cfg(oxideplay_egui)]
+    if let Key::Character(text) = &ev.logical_key {
+        match text.as_str() {
+            "c" | "C" => return Some(PlayerEvent::ToggleSubtitles),
+            "g" | "G" => return Some(PlayerEvent::SubtitleDelay(Some(-100))),
+            "h" | "H" => return Some(PlayerEvent::SubtitleDelay(Some(100))),
+            "r" | "R" => return Some(PlayerEvent::SubtitleDelay(None)),
+            _ => {}
+        }
+    }
     if is_logical_char(ev, 'q') {
         return Some(PlayerEvent::Quit);
     }

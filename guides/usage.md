@@ -137,8 +137,12 @@ It ignores styling and positioning. Glyph coverage depends on the
 bundled fonts. A positive `--subtitle-delay` in milliseconds shows
 text later. The example above shows it 150 ms earlier.
 
-Press `C` or click **CC** to hide or restore subtitles. Press `F`
-for fullscreen. Moving the mouse reveals the seek bar, volume and
+Press `C` or click **CC** to hide or restore subtitles. Press `G` to
+show them 100 ms earlier or `H` to show them 100 ms later, even while
+paused. `R` restores the starting delay. The window briefly shows the
+new offset after each change.
+
+Press `F` for fullscreen. Moving the mouse reveals the seek bar, volume and
 playback controls. The controls stay visible while paused.
 
 ## CLI

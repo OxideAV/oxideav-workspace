@@ -159,7 +159,8 @@ impl OverlayUi {
     /// few seconds.
     pub fn set_state(&mut self, state: OverlayState) -> bool {
         let changed = self.state.subtitle != state.subtitle
-            || self.state.captions_enabled != state.captions_enabled;
+            || self.state.captions_enabled != state.captions_enabled
+            || self.state.subtitle_delay_feedback != state.subtitle_delay_feedback;
         let codec_changed = self.state.codec_name != state.codec_name;
         let size_changed = self.state.video_size != state.video_size;
         if codec_changed || size_changed {
@@ -322,6 +323,24 @@ fn paint_overlay(
     // mouse-driven fade. Reserve space for controls during the fade.
     if let Some(text) = &state.subtitle {
         paint_subtitle(ctx, text, alpha);
+    }
+    if let Some(ms) = state.subtitle_delay_feedback {
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("oxideplay-caption-offset"),
+        ));
+        let galley = painter.layout_no_wrap(
+            format!("Subtitles {ms:+} ms"),
+            FontId::proportional(16.0),
+            Color32::WHITE,
+        );
+        let pos = ctx.content_rect().right_top() + Vec2::new(-galley.size().x - 14.0, 12.0);
+        painter.rect_filled(
+            Rect::from_min_size(pos, galley.size()).expand2(Vec2::new(7.0, 3.0)),
+            4.0,
+            Color32::from_black_alpha(185),
+        );
+        painter.galley(pos, galley, Color32::WHITE);
     }
     if alpha <= 0.001 {
         // Fully hidden — request a repaint shortly so we re-evaluate
@@ -526,7 +545,9 @@ fn paint_bottom_bar(
             if let Some(enabled) = state.captions_enabled
                 && ui
                     .selectable_label(enabled, "CC")
-                    .on_hover_text("Toggle subtitles (C)")
+                    .on_hover_text(
+                        "Toggle subtitles (C)\nEarlier (G) · Later (H) · Reset delay (R)",
+                    )
                     .clicked()
             {
                 emit.push(PlayerEvent::ToggleSubtitles);
@@ -702,6 +723,23 @@ mod tests {
             });
             let meshes = ctx.tessellate(frame.shapes, frame.pixels_per_point);
             assert_eq!(!meshes.is_empty(), text.is_some());
+        }
+    }
+
+    #[test]
+    fn subtitle_delay_feedback_is_independent_of_cues_and_controls() {
+        let ctx = egui::Context::default();
+        let mut state = OverlayState::default();
+        for ms in [Some(-150), Some(0), Some(100), None] {
+            state.subtitle_delay_feedback = ms;
+            let frame = ctx.run_ui(Default::default(), |ui| {
+                paint_overlay(ui.ctx(), 0.0, &mut state, &mut false, &mut Vec::new())
+            });
+            assert_eq!(
+                !ctx.tessellate(frame.shapes, frame.pixels_per_point)
+                    .is_empty(),
+                ms.is_some()
+            );
         }
     }
 
