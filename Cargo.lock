@@ -2669,7 +2669,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-avi"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
