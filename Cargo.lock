@@ -3516,7 +3516,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-pcx"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3706,7 +3706,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-step"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "oxideav-core",
  "oxideav-ifc",
