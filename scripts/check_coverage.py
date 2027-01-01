@@ -4,12 +4,17 @@
     python3 scripts/check_coverage.py oxideav-g711 oxideplay > coverage.csv
     python3 scripts/check_coverage.py --files files.csv --html target/html oxideplay
     python3 scripts/check_coverage.py --lcov target/lcov --fail-under 85 oxideav-g711
+    python3 scripts/check_coverage.py --baseline coverage.csv --max-drop 0.5 oxideplay
 
 Open target/html/oxideplay/index.html to inspect uncovered lines. The
 optional file CSV lists the largest gaps first within each package.
 LCOV source paths are relative to the workspace root. A package below
 --fail-under still produces a report, and the overall exit status is 1.
 The threshold applies to each package before display rounding.
+--baseline takes a previous package CSV from stdout with matching test
+scope and compiler settings. By default any decrease fails the run.
+--max-drop allows a decrease in percentage points per package. Every
+requested package must have exactly one baseline row.
 
 Install the active toolchain's LLVM tools with `rustup component add
 llvm-tools-preview`. Instrumented builds use target/coverage by default.
@@ -23,6 +28,7 @@ does not contribute a row to the CSV.
 import argparse
 from contextlib import nullcontext
 import csv
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -188,7 +194,30 @@ def counts(count, covered):
     return [count, covered, count - covered, f"{100*covered/count:.2f}"]
 
 
-def run(args, tools, files=None):
+def read_baseline(source, packages):
+    """Use raw counts so small drops cannot disappear in display rounding."""
+    rows = csv.DictReader(source, strict=True)
+    if not {"package", "lines", "covered"}.issubset(rows.fieldnames or []) or "file" in rows.fieldnames:
+        raise ValueError("Expected a package coverage CSV for --baseline")
+    baseline = {}
+    for row in rows:
+        name = row["package"]
+        if not name or name in baseline:
+            raise ValueError(f"Missing or duplicate baseline package at row {rows.line_num}")
+        try:
+            total, hits = int(row["lines"]), int(row["covered"])
+            if total <= 0 or not 0 <= hits <= total:
+                raise ValueError
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"Invalid baseline line counts for {name}") from error
+        baseline[name] = Fraction(100 * hits, total)
+    missing = set(packages).difference(baseline)
+    if missing:
+        raise ValueError("Missing baseline for " + ", ".join(sorted(missing)))
+    return baseline
+
+
+def run(args, tools, files=None, baseline=None):
     fields = ["lines", "covered", "missed", "line_percent"]
     if files is not None:
         details = csv.writer(files, lineterminator="\n")
@@ -224,6 +253,12 @@ def run(args, tools, files=None):
                 f"required {args.fail_under:g}%", file=sys.stderr,
             )
             failed = True
+        if baseline is not None:
+            delta = Fraction(100 * covered, count) - baseline[name]
+            exceeded = delta < -Fraction(str(args.max_drop))
+            note = f" (exceeds allowed drop of {args.max_drop:g})" if exceeded else ""
+            print(f"{name}: {float(delta):+.6g} percentage points vs baseline{note}", file=sys.stderr)
+            failed |= exceeded
     return int(failed)
 
 
@@ -240,12 +275,26 @@ def main():
         "--fail-under", type=percentage, default=0, metavar="PERCENT",
         help="fail if any measured package falls below this line coverage",
     )
+    parser.add_argument("--baseline", type=Path, help="compare each package with this earlier CSV")
+    parser.add_argument(
+        "--max-drop", type=percentage, metavar="POINTS",
+        help="allow this many percentage points below --baseline (default 0)",
+    )
     args = parser.parse_args()
+    if args.max_drop is not None and not args.baseline:
+        parser.error("--max-drop requires --baseline")
+    args.max_drop = args.max_drop or 0
     try:
+        baseline = None
+        if args.baseline:
+            if args.files and args.files.exists() and args.files.samefile(args.baseline):
+                parser.error("--files would overwrite --baseline")
+            with args.baseline.open(newline="", encoding="utf-8") as source:
+                baseline = read_baseline(source, args.packages)
         tools = llvm_tools()
         with args.files.open("w", newline="", encoding="utf-8") if args.files else nullcontext() as files:
-            return run(args, tools, files)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            return run(args, tools, files, baseline)
+    except (OSError, ValueError, csv.Error, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 
 

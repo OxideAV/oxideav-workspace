@@ -115,6 +115,40 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(coverage.percentage("100"), 100)
         self.assertEqual(coverage.percentage("75.5"), 75.5)
 
+    def test_baseline_rejects_incomplete_ambiguous_or_invalid_reports(self):
+        header = "package,lines,covered\n"
+        for text in [
+            "", "package,file,lines,covered\na,src/lib.rs,20,10",
+            header + "b,10,5", header + "a,10,5\na,10,6", header + "a,10",
+            header + "a,0,0", header + "a,10,-1", header + "a,10,11",
+        ]:
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                coverage.read_baseline(io.StringIO(text), ["a"])
+
+    @patch("check_coverage.measure")
+    def test_baseline_uses_counts_and_allows_exact_drop(self, measure):
+        source = io.StringIO(
+            "package,passed,lines,covered,missed,line_percent\n"
+            "oxideav-sample,5,100000,92344,7656,92.34\n"
+            "oxideav-other,1,4,3,1,75.00\n"
+        )
+        packages = [self.package.name]
+        baseline = coverage.read_baseline(source, packages)
+        args = SimpleNamespace(
+            packages=packages, target_dir=self.root, lib=False, offline=True, html=None,
+            lcov=None, fail_under=0, max_drop=0,
+        )
+        measure.return_value = (5, 100000, 92343, [])
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(coverage, "ROOT", self.root), redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(coverage.run(args, (), baseline=baseline), 1)
+            self.assertIn("-0.001 percentage points", err.getvalue())
+            self.assertIn("oxideav-sample,5,100000,92343,7657,92.34", out.getvalue())
+            args.max_drop = 0.001
+            self.assertEqual(coverage.run(args, (), baseline=baseline), 0)
+            args.fail_under = 93
+            self.assertEqual(coverage.run(args, (), baseline=baseline), 1)
+
     @patch("check_coverage.measure")
     def test_threshold_is_per_package_before_rounding_and_keeps_rows(self, measure):
         other = self.package.parent / "oxideav-other"
