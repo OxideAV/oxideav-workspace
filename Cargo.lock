@@ -3167,7 +3167,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-jpegxl"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "compcol 0.6.11",
  "oxideav-core",
@@ -3910,7 +3910,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-vdpau"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "dlsym",
  "linkme",
@@ -4006,7 +4006,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-webp"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
