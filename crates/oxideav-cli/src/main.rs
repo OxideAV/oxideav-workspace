@@ -290,16 +290,14 @@ fn main() -> ExitCode {
         eprintln!("oxideav: {e}");
         return ExitCode::FAILURE;
     }
-    // Build the runtime context with EVERY sibling crate enabled at
-    // build time via `oxideav-meta`. The runtime context is the source
-    // of truth for what's available — `--no-hwaccel` does NOT remove
-    // hardware codecs from the registry; it sets `CodecPreferences {
-    // no_hardware: true, .. }` which the pipeline forwards to
-    // `make_decoder_with` / `make_encoder_with` so HW impls are
-    // skipped at dispatch time only. This keeps `oxideav list` showing
-    // every backend regardless of the flag.
+    // Inventory commands describe the entire build. For a software-only
+    // job skip the hardware registrars, some of which open devices.
     let mut registries = Registries::new();
-    oxideav_meta::register_all(&mut registries);
+    if cli.no_hwaccel && !matches!(cli.command, Command::List | Command::Info { .. }) {
+        oxideav_meta::register_without_hwaccel(&mut registries);
+    } else {
+        oxideav_meta::register_all(&mut registries);
+    }
     // Codec resolution preferences applied to every pipeline /
     // transcode invocation in this run: pure-Rust first by default,
     // `--hwaccel` for the registered (hardware-first) order,

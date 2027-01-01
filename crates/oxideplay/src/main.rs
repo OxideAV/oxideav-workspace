@@ -554,9 +554,15 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         return viewer::run(input, &cli.vo);
     }
 
-    if cli.dry_run {
-        let mut registries = Registries::new();
+    let mut registries = Registries::new();
+    let mode = hwaccel::HwAccel::from_flags(cli.hwaccel, cli.no_hwaccel);
+    if mode == hwaccel::HwAccel::Off {
+        oxideav_meta::register_without_hwaccel(&mut registries);
+    } else {
         oxideav_meta::register_all(&mut registries);
+    }
+
+    if cli.dry_run {
         hls_input::install(&mut registries, cli.hls.options());
         let input = cli
             .input
@@ -565,12 +571,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         return dry_run(&registries, &registries.sources, input);
     }
 
-    let mut registries = Registries::new();
-    oxideav_meta::register_all(&mut registries);
-    let prefs = hwaccel::codec_preferences(
-        &mut registries.codecs,
-        hwaccel::HwAccel::from_flags(cli.hwaccel, cli.no_hwaccel),
-    );
+    let prefs = hwaccel::codec_preferences(&mut registries.codecs, mode);
     // HLS inputs: the playlist's own URI, a fetcher for its segments
     // and the decodable codecs — for the opens below and for the
     // executor's, which happen on its own threads.

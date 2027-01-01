@@ -215,18 +215,13 @@ oxideav remux input.vvc copy.266
 
 ### Diagnostics
 
-Two global flags help diagnose startup or codec issues:
+These global flags help diagnose startup and codec issues.
 
 - `--debug` enables debug log output to stderr through the `log` facade.
   Every crate that emits `log::debug!` flows through here.
-- `--no-hwaccel` sets `CodecPreferences { no_hardware: true, .. }` on
-  the pipeline so the resolution layer skips hardware-accelerated
-  factories at dispatch time. The runtime context still registers
-  every backend (`oxideav list` shows them all regardless of the flag);
-  only the per-route choice is biased toward the pure-Rust path.
-  Useful for byte-deterministic output, regression bisection, or when
-  the hardware encoder produces a worse stream than the pure-Rust path
-  for a specific bitrate target.
+- `--no-hwaccel` skips hardware codec registration and driver probes
+  for software-only jobs in both binaries. `oxideav list` and
+  `oxideav info` always show the full backend inventory.
 - `--debug-output FILE` redirects debug log output to a file instead of
   stderr (implies `--debug`; stderr stays clean).
 

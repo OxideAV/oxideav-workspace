@@ -1,18 +1,4 @@
-//! Integration test for the `--no-hwaccel` global flag.
-//!
-//! Runs the actual `oxideav` binary (via cargo's `CARGO_BIN_EXE_oxideav`
-//! handoff) and confirms that `--no-hwaccel` parses globally (before
-//! the subcommand) and the resulting `list` output never contains the
-//! `[HW]` marker that `cmd_list` appends to hardware-accelerated
-//! implementations.
-//!
-//! The runtime opt-out itself is exercised in
-//! `oxideav-core::registry::slice` (filter callback semantics) and in
-//! `oxideav-format-all/tests/walks_every_sibling.rs` (every sibling
-//! crate's registrar appears in the slice). This test is the
-//! oxideav-cli end of the chain — it confirms the clap wiring routes
-//! the flag through to `with_all_features_filtered` rather than
-//! silently no-op'ing.
+//! Global hardware preferences and backend inventory.
 
 use std::process::Command;
 
@@ -32,18 +18,11 @@ fn run_list(extra_args: &[&str]) -> String {
     String::from_utf8(output.stdout).expect("non-utf8 stdout from `oxideav list`")
 }
 
-/// `--no-hwaccel` must parse globally (before the subcommand) and the
-/// resulting `list` output must not contain any `[HW]` markers,
-/// regardless of host OS. On non-macOS this is trivially true (no
-/// hardware backends register at all); on macOS this exercises the
-/// filter passed to `oxideav::with_all_features_filtered`.
 #[test]
-fn no_hwaccel_strips_hw_tag_from_list() {
+fn no_hwaccel_keeps_the_backend_inventory_visible() {
     let listing = run_list(&["--no-hwaccel"]);
-    assert!(
-        !listing.contains("[HW]"),
-        "expected no `[HW]` tag in `oxideav --no-hwaccel list` output, got:\n{listing}"
-    );
+    assert!(listing.contains("Video codecs:") && listing.contains("h264"));
+    assert_eq!(listing, run_list(&[]));
 }
 
 /// `--help` must mention `--no-hwaccel` so the flag is discoverable.
