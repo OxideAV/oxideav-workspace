@@ -2615,6 +2615,7 @@ version = "0.0.12"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
+ "tempfile",
 ]
 
 [[package]]
@@ -2693,7 +2694,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-bitstream"
-version = "0.0.7"
+version = "0.0.8"
 
 [[package]]
 name = "oxideav-bluray"
@@ -3726,7 +3727,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-subtitle"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "oxideav-core",
  "oxideav-pixfmt",
