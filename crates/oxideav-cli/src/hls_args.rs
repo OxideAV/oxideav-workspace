@@ -45,7 +45,7 @@ fn resolution(raw: &str) -> Result<Resolution, &'static str> {
         .ok_or("expected positive dimensions such as 1280x720")
 }
 
-fn language(raw: &str) -> Result<String, &'static str> {
+pub fn language(raw: &str) -> Result<String, &'static str> {
     let tag = raw.trim();
     if tag.split('-').enumerate().all(|(i, s)| {
         (1..=8).contains(&s.len())

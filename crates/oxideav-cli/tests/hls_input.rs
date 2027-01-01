@@ -213,3 +213,112 @@ fn completed_playlist_start_offset_is_opt_in() {
         assert!(requests.iter().all(|s| s.as_str() >= first), "{requests:?}");
     }
 }
+
+#[test]
+fn transcode_webvtt_from_media_playlist_or_selected_rendition() {
+    let server = FixtureServer::start(fixtures());
+    let master = "#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"en\",DEFAULT=YES,AUTOSELECT=YES,LANGUAGE=\"en\",URI=\"unused.m3u8\"\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"de\",LANGUAGE=\"de\",URI=\"de.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=12000,SUBTITLES=\"s\",RESOLUTION=64x48\nlow.m3u8\n";
+    let playlist =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\na.vtt\n#EXTINF:2,\nb.vtt\n#EXT-X-ENDLIST\n";
+    let held = "00:01.250 --> 00:02.500\nGuten Tag\n\n";
+    let head = "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:9000,LOCAL:00:00.000\n\n";
+    for (name, body) in [
+        ("subs.m3u8", master.to_owned()),
+        ("de.m3u8", playlist.to_owned()),
+        ("a.vtt", format!("{head}{held}")),
+        (
+            "b.vtt",
+            format!("{head}{held}00:02.600 --> 00:03.100\nEnde\n"),
+        ),
+    ] {
+        server.set_versions(&format!("/plain/fmp4/{name}"), vec![body.into_bytes()]);
+    }
+    let master = server.url("/plain/fmp4/subs.m3u8");
+    let vtt = server.url("/plain/fmp4/de.m3u8");
+    let args = ["--hls-subtitle-language", "de-CH,en"];
+    let probe = oxideav(&["probe", &master, args[0], args[1]]);
+    assert!(
+        probe.ok && probe.stdout.contains("[Subtitle]  codec=webvtt"),
+        "{} {}",
+        probe.stderr,
+        probe.stdout
+    );
+    for (input, name) in [(&vtt, "direct.srt"), (&master, "selected.srt")] {
+        let out = scratch_file("hls", name);
+        let r = oxideav(&[
+            "--no-hwaccel",
+            args[0],
+            args[1],
+            "transcode",
+            input,
+            out.to_str().unwrap(),
+            "--codec-subtitle",
+            "subrip",
+        ]);
+        assert!(r.ok, "{name}: {}", r.stderr);
+        let contents = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(contents.matches("Guten Tag").count(), 1, "{contents}");
+        assert!(
+            contents.contains("00:00:01,350 --> 00:00:02,600"),
+            "{contents}"
+        );
+        assert!(
+            contents.contains("00:00:02,700 --> 00:00:03,200"),
+            "{contents}"
+        );
+    }
+    assert!(
+        !server
+            .seen()
+            .iter()
+            .any(|s| s.path.ends_with("unused.m3u8"))
+    );
+}
+
+#[cfg(feature = "convert")]
+#[test]
+fn convert_subtitles_and_copy_mapped_cues() {
+    let vtt = scratch_file("hls", "local.vtt");
+    let srt = vtt.with_extension("srt");
+    let back = vtt.with_file_name("back.vtt");
+    let playlist = vtt.with_extension("m3u8");
+    let copy = vtt.with_file_name("copy.vtt");
+    std::fs::write(&vtt, "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00.000,MPEGTS:45000\n\nfirst-id\n00:01.750 --> 00:03.500 vertical:rl region:bottom\nExample\n\n").unwrap();
+    std::fs::write(
+        &playlist,
+        format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n{}\n#EXT-X-ENDLIST\n",
+            vtt.file_name().unwrap().to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    for (cmd, input, out, timing) in [
+        ("convert", &vtt, &srt, "00:00:01,750 --> 00:00:03,500"),
+        ("convert", &srt, &back, "00:00:01.750 --> 00:00:03.500"),
+        (
+            "transcode",
+            &playlist,
+            &srt,
+            "00:00:02,250 --> 00:00:04,000",
+        ),
+        (
+            "remux",
+            &playlist,
+            &copy,
+            "first-id\n00:00:02.250 --> 00:00:04.000 vertical:rl region:bottom",
+        ),
+    ] {
+        let r = oxideav(&[
+            "--no-hwaccel",
+            cmd,
+            input.to_str().unwrap(),
+            out.to_str().unwrap(),
+        ]);
+        assert!(r.ok, "{cmd} {out:?}: {}", r.stderr);
+        let contents = std::fs::read_to_string(out).unwrap();
+        assert!(
+            contents.contains(timing) && contents.contains("Example"),
+            "{cmd} {out:?}: {contents}"
+        );
+    }
+}

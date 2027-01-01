@@ -77,6 +77,7 @@ oxideav probe https://example.com/live/master.m3u8
 oxideav remux https://example.com/vod/master.m3u8 episode.mkv   # packets copied
 oxideav transcode ladder/master.m3u8 out.mp4 --codec-video h264
 oxideav probe ladder/master.m3u8 --hls-max-bandwidth 2500000
+oxideav transcode ladder/master.m3u8 captions.srt --hls-subtitle-language de-CH,en
 oxideplay --hls-max-resolution 1280x720 --hls-audio-language ja,en ladder/master.m3u8
 ```
 
@@ -93,8 +94,16 @@ opened by jobs. Selection stays fixed during playback or conversion.
 
 Each limit applies only when at least one remaining variant fits it.
 
-- Segments are fragmented MP4, MPEG-2 transport streams or packed
-  audio; `AES-128` segments are decrypted (the key is fetched once).
+For captions, `oxideav` accepts a WebVTT media playlist directly. Use
+`--hls-subtitle-language TAG[,TAG…]` on a multivariant playlist to include
+one WebVTT track. Tags follow the audio language rules above. Without this
+option, separate subtitle playlists are left alone. Use `transcode` with
+`.vtt` or `.srt` to extract the selected track. Builds without the
+`convert` feature need `--codec-subtitle subrip` for SRT output.
+`oxideplay` does not render captions.
+
+- Segments can be fragmented MP4, MPEG-2 transport streams, packed
+  audio or WebVTT. `AES-128` segments are decrypted (the key is fetched once).
   `SAMPLE-AES` and other key formats are reported as unsupported.
 - By default, the variant with the highest `BANDWIDTH`
   whose `CODECS` all have a decoder in this build is read, with its
