@@ -4,19 +4,25 @@
 use oxideav_core::{Error, Result};
 
 #[derive(Clone, Copy)]
+pub(crate) enum BufferHint {
+    Frames(u32),
+    Millis(u32),
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct AudioOutput<'a> {
     pub driver: &'a str,
     #[cfg(feature = "sysaudio")]
     pub device: Option<&'a str>,
     #[cfg(feature = "sysaudio")]
-    pub buffer_frames: Option<u32>,
+    buffer: Option<BufferHint>,
 }
 
 impl<'a> AudioOutput<'a> {
     pub fn new(
         driver: &'a str,
         device: Option<&'a str>,
-        buffer_frames: Option<u32>,
+        buffer: Option<BufferHint>,
     ) -> Result<Self> {
         let (driver, device) = match device {
             Some(qualified) => {
@@ -37,7 +43,10 @@ impl<'a> AudioOutput<'a> {
             }
             None => (driver, None),
         };
-        if device.is_some() || buffer_frames.is_some() {
+        if matches!(buffer, Some(BufferHint::Frames(0) | BufferHint::Millis(0))) {
+            return Err(Error::invalid("audio buffer size must be positive"));
+        }
+        if device.is_some() || buffer.is_some() {
             if !cfg!(feature = "sysaudio") {
                 return Err(Error::unsupported(
                     "audio device selection requires the sysaudio feature",
@@ -51,7 +60,7 @@ impl<'a> AudioOutput<'a> {
         }
         // An explicit buffer request must reach a native output. Don't
         // silently fall back to SDL or a disabled audio stream.
-        let driver = if driver == "auto" && buffer_frames.is_some() {
+        let driver = if driver == "auto" && buffer.is_some() {
             "sysaudio"
         } else {
             driver
@@ -61,8 +70,35 @@ impl<'a> AudioOutput<'a> {
             #[cfg(feature = "sysaudio")]
             device,
             #[cfg(feature = "sysaudio")]
-            buffer_frames,
+            buffer,
         })
+    }
+
+    #[cfg(feature = "sysaudio")]
+    pub fn stream_request(
+        self,
+        rate: u32,
+        channels: u16,
+    ) -> Result<oxideav_sysaudio::StreamRequest> {
+        let mut req = oxideav_sysaudio::StreamRequest::new(rate, channels);
+        match self.buffer {
+            Some(BufferHint::Frames(n)) => req = req.with_buffer_frames(Some(n)),
+            Some(BufferHint::Millis(ms)) => {
+                req = req
+                    .with_buffer_duration(std::time::Duration::from_millis(ms.into()))
+                    .map_err(|e| Error::invalid(format!("--audio-buffer-ms: {e}")))?;
+                if req.buffer_frames.is_some_and(|frames| frames > 1_048_576) {
+                    return Err(Error::invalid(
+                        "--audio-buffer-ms exceeds 1048576 frames at this sample rate",
+                    ));
+                }
+            }
+            None => {}
+        }
+        if let Some(id) = self.device {
+            req = req.with_device(id);
+        }
+        Ok(req)
     }
 }
 
@@ -142,9 +178,55 @@ mod tests {
     }
 
     #[test]
+    fn period_arguments_are_exclusive_and_require_native_output() {
+        use clap::Parser;
+        for args in [
+            &["--audio-buffer-ms", "0", "clip.wav"][..],
+            &[
+                "--audio-buffer-ms",
+                "5",
+                "--audio-buffer-frames",
+                "256",
+                "clip.wav",
+            ],
+            &["--list-audio-devices", "--audio-buffer-ms", "5"],
+        ] {
+            assert!(
+                crate::Cli::try_parse_from(
+                    std::iter::once("oxideplay").chain(args.iter().copied())
+                )
+                .is_err()
+            );
+        }
+        let args = crate::Cli::try_parse_from(["oxideplay", "--audio-buffer-ms", "5", "clip.wav"])
+            .unwrap();
+        assert_eq!(args.audio_buffer_ms, Some(5));
+        assert!(AudioOutput::new("sdl2", None, Some(BufferHint::Millis(5))).is_err());
+    }
+
+    #[cfg(feature = "sysaudio")]
+    #[test]
+    fn period_uses_requested_rate_and_keeps_device_id() {
+        let hint = Some(BufferHint::Millis(5));
+        let auto = AudioOutput::new("auto", None, hint).unwrap();
+        assert_eq!(auto.driver, "sysaudio");
+        let audio = AudioOutput::new("auto", Some("alsa:hw:0"), hint).unwrap();
+        let req = audio.stream_request(44_100, 6).unwrap();
+        assert_eq!(req.buffer_frames, Some(221));
+        assert_eq!(req.device.as_deref(), Some("hw:0"));
+        assert_eq!(req.channels, 6);
+        assert_eq!(
+            audio.stream_request(48_000, 2).unwrap().buffer_frames,
+            Some(240)
+        );
+        assert!(audio.stream_request(0, 2).is_err());
+        assert!(audio.stream_request(u32::MAX, 2).is_err());
+    }
+
+    #[test]
     fn options_require_matching_output_drivers() {
         assert!(AudioOutput::new("alsa", Some("pulse:headset"), None).is_err());
-        assert!(AudioOutput::new("none", None, Some(256)).is_err());
+        assert!(AudioOutput::new("none", None, Some(BufferHint::Frames(256))).is_err());
         for invalid in ["no-driver", "pulse:", ":foo", "auto:default", "hash:one"] {
             assert!(AudioOutput::new("auto", Some(invalid), None).is_err());
         }
@@ -155,11 +237,18 @@ mod tests {
     #[test]
     fn native_request_preserves_colons_and_buffer_hint() {
         for driver in ["auto", "sysaudio", "alsa"] {
-            let output =
-                AudioOutput::new(driver, Some("alsa:hw:CARD=PCH,DEV=0"), Some(256)).unwrap();
+            let output = AudioOutput::new(
+                driver,
+                Some("alsa:hw:CARD=PCH,DEV=0"),
+                Some(BufferHint::Frames(256)),
+            )
+            .unwrap();
             assert_eq!(output.driver, "alsa");
             assert_eq!(output.device, Some("hw:CARD=PCH,DEV=0"));
-            assert_eq!(output.buffer_frames, Some(256));
+            assert_eq!(
+                output.stream_request(48_000, 2).unwrap().buffer_frames,
+                Some(256)
+            );
         }
     }
 }

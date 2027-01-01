@@ -152,7 +152,7 @@ struct Cli {
     /// List native audio endpoints without an input file. A star marks
     /// each driver’s default. Use --ao NAME to limit the list to one driver.
     #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="text",
-        value_parser=["text","json"], conflicts_with_all=["input","job","inline","audio_device","audio_buffer_frames"])]
+        value_parser=["text","json"], conflicts_with_all=["input","job","inline","audio_device","audio_buffer_frames","audio_buffer_ms"])]
     list_audio_devices: Option<String>,
 
     /// Play through an exact native endpoint from --list-audio-devices.
@@ -163,6 +163,11 @@ struct Cli {
     /// Request a native output buffer size in sample frames.
     #[arg(long, value_name="N", value_parser=clap::value_parser!(u32).range(1..=1_048_576))]
     audio_buffer_frames: Option<u32>,
+
+    /// Request a native buffer in milliseconds, rounded up to whole
+    /// frames at the requested rate. The device can adjust the period.
+    #[arg(long, value_name="MS", conflicts_with="audio_buffer_frames", value_parser=clap::value_parser!(u32).range(1..))]
+    audio_buffer_ms: Option<u32>,
 
     /// Force a specific surround-to-stereo downmix. Values:
     /// `loro` (Lo/Ro per ATSC A/52, default for speakers),
@@ -517,7 +522,9 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     let audio_output = AudioOutput::new(
         &cli.ao,
         cli.audio_device.as_deref(),
-        cli.audio_buffer_frames,
+        cli.audio_buffer_frames
+            .map(audio_output::BufferHint::Frames)
+            .or_else(|| cli.audio_buffer_ms.map(audio_output::BufferHint::Millis)),
     )?;
     let vo = cli.vo.as_str();
     #[cfg(oxideplay_egui)]

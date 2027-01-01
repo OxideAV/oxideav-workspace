@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use oxideav_core::{AudioFrame, ChannelLayout, Error, Result};
-use oxideav_sysaudio::{self as sysaudio, Driver, StreamRequest};
+use oxideav_sysaudio::{self as sysaudio, Driver};
 use ringbuf::{
     HeapRb,
     traits::{Consumer, Observer, Producer, Split},
@@ -233,11 +233,7 @@ impl SysAudioEngine {
         sample_rate: u32,
         channels: u16,
     ) -> Result<Self> {
-        let mut req =
-            StreamRequest::new(sample_rate, channels).with_buffer_frames(output.buffer_frames);
-        if let Some(device) = output.device {
-            req = req.with_device(device);
-        }
+        let req = output.stream_request(sample_rate, channels)?;
 
         // Size the ring for ~4 s worst-case at 192 kHz.
         let capacity = ((sample_rate.max(48_000) as usize) * channels as usize * 4).max(8192);
@@ -575,7 +571,12 @@ mod tests {
             eprintln!("Skipping audio playback test because the ALSA null PCM is unavailable");
             return;
         }
-        let output = AudioOutput::new("alsa", Some("alsa:null"), Some(256)).unwrap();
+        let output = AudioOutput::new(
+            "alsa",
+            Some("alsa:null"),
+            Some(crate::audio_output::BufferHint::Millis(5)),
+        )
+        .unwrap();
         let native = SysAudioEngine::open_output(output, 48_000, 6, DownmixPolicy::Forbid).unwrap();
         assert_eq!(native.device_channels, 6);
         drop(native);

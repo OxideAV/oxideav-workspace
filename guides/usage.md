@@ -129,6 +129,16 @@ Press `Space` to pause, `q` to quit, left or right to seek 10 seconds,
 up or down to seek one minute, and Page Up or Page Down to seek ten
 minutes. Use `*` and `/` to adjust volume.
 
+### Native audio devices
+
+Run `oxideplay --list-audio-devices` or `--list-audio-devices=json` to
+find an output ID. For example, `oxideplay --audio-device alsa:default
+--audio-buffer-ms 5 track.wav` requests 221 frames at 44.1 kHz or 240
+at 48 kHz. Use `--audio-buffer-frames 256` to request a fixed frame
+count instead. These options select native system audio. The driver
+may adjust the buffer size, and total playback latency also depends
+on the device and the player queue.
+
 ### 3D models
 
 Open a local model with `oxideplay cube.stl`. Use `--renderer` to pick
