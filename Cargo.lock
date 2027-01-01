@@ -3564,7 +3564,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-pixfmt"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "criterion 0.8.2",
  "oxideav-core",
