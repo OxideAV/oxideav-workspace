@@ -3177,7 +3177,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-lagarith"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
@@ -3379,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-mp2"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "oxideav-core",
 ]
@@ -3421,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-mpegts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oxideav-core",
  "thiserror 2.0.24",
@@ -3550,7 +3550,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-pipeline"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "criterion 0.5.1",
  "indexmap",
@@ -3755,7 +3755,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-sysaudio"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dlsym",
  "oscall",
@@ -3924,7 +3924,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-videotoolbox"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "dlsym",
  "oxideav-bitstream",
