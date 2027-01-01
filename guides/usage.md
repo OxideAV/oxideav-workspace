@@ -202,6 +202,17 @@ The container duration is in microseconds. Each stream has a rational
 - Combining both flags scans once. Check `demux_error` and each
   `streams[].decoded.error` before treating counts as complete.
 
+For raw Annex B VVC, use `.vvc`, `.h266` or `.266`. The reader buffers
+one picture at a time. Duration and frame rate can be unknown. Pass
+`--decoder-option INDEX:KEY=VALUE` with `probe --decode` to override a
+setting for one stream. Repeat the option for additional settings.
+
+```sh
+oxideav transcode input.y4m output.vvc --codec-video h266
+oxideav probe --json --decode --decoder-option 0:output_layer_set=1 layers.vvc
+oxideav remux input.vvc copy.266
+```
+
 ### Diagnostics
 
 Two global flags help diagnose startup or codec issues:

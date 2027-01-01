@@ -1,11 +1,12 @@
 //! Container inspection and optional one-pass packet and frame statistics.
 
 use super::{detect_input_format, hls_input};
+use oxideav::core::{CodecParameters, Error};
 use oxideav::core::{Demuxer, MediaType, Result, TimeBase};
 use oxideav::pipeline::{CodecPreferences, budget_from_threads};
 use oxideav::{Registries, StreamDecoder};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 #[derive(clap::Args)]
@@ -19,12 +20,64 @@ pub(super) struct Args {
     /// Scan all streams for packet counts, keyframe flags and payload sizes.
     #[arg(long)]
     count_packets: bool,
+    /// Set a decoder option on the given stream index. Repeat for
+    /// multiple keys. See `oxideav info <codec>` for supported names.
+    #[arg(long, requires = "decode", value_name = "INDEX:KEY=VALUE")]
+    decoder_option: Vec<String>,
     /// Print a single JSON document.
     #[arg(long)]
     json: bool,
 }
 
 impl Args {
+    // Keep header reporting independent of override values. Clone only
+    // the parameters of streams that have an explicit option.
+    fn overrides(
+        &self,
+        reg: &Registries,
+        demuxer: &dyn Demuxer,
+    ) -> Result<HashMap<u32, CodecParameters>> {
+        let mut params = HashMap::new();
+        for arg in &self.decoder_option {
+            let syntax = || {
+                Error::invalid(format!(
+                    "--decoder-option {arg:?}: expected INDEX:KEY=VALUE"
+                ))
+            };
+            let (index, kv) = arg.split_once(':').ok_or_else(syntax)?;
+            let index = index.parse::<u32>().map_err(|_| syntax())?;
+            let (key, value) = kv.split_once('=').ok_or_else(syntax)?;
+            let key = key.trim();
+            if key.is_empty() {
+                return Err(syntax());
+            }
+            let stream = demuxer
+                .streams()
+                .iter()
+                .find(|s| {
+                    s.index == index
+                        && matches!(s.params.media_type, MediaType::Audio | MediaType::Video)
+                })
+                .ok_or_else(|| {
+                    Error::invalid(format!(
+                        "--decoder-option: no audio or video stream #{index}"
+                    ))
+                })?;
+            let codec = &stream.params.codec_id;
+            if let Some(schema) = reg.codecs.decoder_options_schema(codec)
+                && !schema.is_empty()
+                && !schema.iter().any(|f| f.name == key)
+            {
+                return Err(Error::invalid(format!(
+                    "unknown {codec} decoder option {key:?} (see `oxideav info {codec}`)"
+                )));
+            }
+            let p = params.entry(index).or_insert_with(|| stream.params.clone());
+            p.options.insert(key, value.trim());
+        }
+        Ok(params)
+    }
+
     pub(super) fn run(
         &self,
         reg: &Registries,
@@ -37,6 +90,7 @@ impl Args {
         let mut demuxer = hls_input::opening(input, || {
             reg.containers.open_demuxer(&format, file, &reg.codecs)
         })?;
+        let overrides = self.overrides(reg, &*demuxer)?;
         let header = Header::new(input, &*demuxer);
         let mut report = if self.json {
             Some(header.json())
@@ -45,7 +99,13 @@ impl Args {
             None
         };
         if self.decode || self.count_packets {
-            let scan = Scan::read(&mut *demuxer, reg, self.decode.then_some(prefs), threads);
+            let scan = Scan::read(
+                &mut *demuxer,
+                reg,
+                self.decode.then_some(prefs),
+                threads,
+                &overrides,
+            );
             if let Some(doc) = report.as_mut() {
                 scan.append(doc, self.count_packets);
             } else {
@@ -379,6 +439,7 @@ impl Scan {
         reg: &Registries,
         decode: Option<&CodecPreferences>,
         threads: usize,
+        overrides: &HashMap<u32, CodecParameters>,
     ) -> Self {
         let budget = budget_from_threads(threads);
         let mut streams: Vec<_> = demuxer
@@ -387,8 +448,13 @@ impl Scan {
             .map(|s| {
                 let decoded = decode
                     .filter(|_| matches!(s.params.media_type, MediaType::Audio | MediaType::Video))
-                    .map(
-                        |prefs| match StreamDecoder::open_with(reg, &s.params, prefs, &budget) {
+                    .map(|prefs| {
+                        match StreamDecoder::open_with(
+                            reg,
+                            overrides.get(&s.index).unwrap_or(&s.params),
+                            prefs,
+                            &budget,
+                        ) {
                             Ok(decoder) => Decoded {
                                 decoder: Some(decoder),
                                 ..Decoded::default()
@@ -397,8 +463,8 @@ impl Scan {
                                 error: Some(format!("not decoded: {e}")),
                                 ..Decoded::default()
                             },
-                        },
-                    );
+                        }
+                    });
                 StreamScan {
                     index: s.index,
                     time_base: s.time_base,
