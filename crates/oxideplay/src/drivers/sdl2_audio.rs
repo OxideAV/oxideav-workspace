@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use oxideav_core::{AudioFrame, CodecParameters, Error, Result, SampleFormat};
 
-use crate::drivers::audio_convert::{resample_linear, to_f32_interleaved};
+use crate::drivers::audio_convert::{LinearResampler, to_f32_interleaved};
 use crate::drivers::engine::AudioEngine;
 use crate::drivers::sdl2_loader::{self as ldr, SDL_AudioDeviceID, SDL_AudioSpec, Sdl2Lib};
 use crate::drivers::sdl2_root::{self, SubsystemGuard};
@@ -42,6 +42,7 @@ pub struct SdlAudioEngine {
     src_format: SampleFormat,
     src_channels: u16,
     src_sample_rate: u32,
+    resampler: LinearResampler,
 }
 
 unsafe impl Send for SdlAudioEngine {}
@@ -110,6 +111,7 @@ impl SdlAudioEngine {
             src_format: SampleFormat::F32,
             src_channels: channels,
             src_sample_rate: sample_rate,
+            resampler: LinearResampler::default(),
         })
     }
 }
@@ -130,22 +132,21 @@ impl AudioEngine for SdlAudioEngine {
         // Stream-level format / channels / sample rate now live on the
         // cached `src_*` fields populated by `set_source_audio_params`,
         // not on the frame.
-        let buf = to_f32_interleaved(
+        let mut buf = to_f32_interleaved(
             frame,
             self.src_format,
             self.src_channels,
             self.output_channels,
         );
-        let mut final_buf = if self.src_sample_rate == self.sample_rate {
-            buf
-        } else {
-            resample_linear(
-                &buf,
-                self.src_sample_rate,
-                self.sample_rate,
-                self.output_channels as usize,
-            )
-        };
+        let final_buf = self.resampler.process(
+            &mut buf,
+            self.src_sample_rate,
+            self.sample_rate,
+            self.output_channels as usize,
+        );
+        if final_buf.is_empty() {
+            return Ok(());
+        }
         // Apply volume in-place — queue API has no callback, so this
         // is the only hook we get.
         let vol = self.volume;
@@ -154,7 +155,7 @@ impl AudioEngine for SdlAudioEngine {
                 *s *= vol;
             }
         }
-        let byte_len = (final_buf.len() * std::mem::size_of::<f32>()) as u32;
+        let byte_len = std::mem::size_of_val(final_buf) as u32;
         let rc = unsafe {
             (self.lib.SDL_QueueAudio)(self.dev, final_buf.as_ptr() as *const c_void, byte_len)
         };
@@ -209,6 +210,7 @@ impl AudioEngine for SdlAudioEngine {
     }
 
     fn flush(&mut self) {
+        self.resampler.reset();
         // Take the dropped bytes out of the total too, so the clock —
         // queued minus pending — does not jump over them.
         unsafe {

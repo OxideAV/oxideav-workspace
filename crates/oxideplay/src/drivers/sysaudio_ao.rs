@@ -37,7 +37,7 @@ use ringbuf::{
 };
 
 use crate::audio_output::AudioOutput;
-use crate::drivers::audio_convert::resample_linear;
+use crate::drivers::audio_convert::LinearResampler;
 use crate::drivers::audio_routing::{
     DownmixPolicy, HeadphoneStatus, Routing, apply_routing, decide_routing,
 };
@@ -90,9 +90,7 @@ pub struct SysAudioEngine {
     /// Latches; after this `pause()` / `play()` pass through to the
     /// stream unchanged.
     preroll_done: bool,
-    /// If the decoder's rate differed from the device rate, `queue`
-    /// resamples with a dumb linear interpolator before pushing.
-    resample_from: Option<u32>,
+    resampler: LinearResampler,
 
     /// Name of the sysaudio backend we landed on (e.g. `"pulse"`,
     /// `"alsa"`). Remembered so `info()` can tell the user which
@@ -288,7 +286,6 @@ impl SysAudioEngine {
         let _ = stream.pause();
 
         let fmt = stream.format();
-        let resample_from = (fmt.sample_rate != sample_rate).then_some(sample_rate);
         // 1 s preroll target — generous enough to smooth routine
         // decoder jitter without feeling laggy.
         let preroll_target = fmt.sample_rate as u64;
@@ -311,7 +308,7 @@ impl SysAudioEngine {
             user_paused: false,
             preroll_target,
             preroll_done: false,
-            resample_from,
+            resampler: LinearResampler::default(),
             backend_name: driver.name(),
             callback_ran,
             downmix_policy: DownmixPolicy::Auto,
@@ -323,7 +320,7 @@ impl SysAudioEngine {
             // set_source_audio_params() before the first queue() call.
             src_format: oxideav_core::SampleFormat::F32,
             src_channels: fmt.channels,
-            src_sample_rate: fmt.sample_rate,
+            src_sample_rate: sample_rate,
         })
     }
 
@@ -423,14 +420,12 @@ impl AudioEngine for SysAudioEngine {
             .unwrap_or_else(|| ChannelLayout::from_count(self.src_channels));
         let routing = self.current_routing(layout);
         let mut buf = apply_routing(frame, self.src_format, self.src_channels, layout, routing);
-        if let Some(src_rate) = self.resample_from {
-            buf = resample_linear(
-                &buf,
-                src_rate,
-                self.device_rate,
-                self.device_channels as usize,
-            );
-        }
+        let buf = self.resampler.process(
+            &mut buf,
+            self.src_sample_rate,
+            self.device_rate,
+            self.device_channels as usize,
+        );
         // Push what fits. The player's back-pressure path
         // (`audio_headroom_samples`) means we normally never come
         // close to a full ring — so any partial-push here signals
@@ -443,7 +438,7 @@ impl AudioEngine for SysAudioEngine {
         // because this `let _ =` swallowed the partial-push count.
         // A noisy stderr line is the cheapest way to make the next
         // back-pressure regression obvious instead of audible-only.
-        let pushed = self.producer.push_slice(&buf);
+        let pushed = self.producer.push_slice(buf);
         self.slots_pushed += pushed as u64;
         if pushed < buf.len() {
             let dropped = buf.len() - pushed;
@@ -502,6 +497,7 @@ impl AudioEngine for SysAudioEngine {
     }
 
     fn flush(&mut self) {
+        self.resampler.reset();
         // The callback owns the read side of the ring, so it does the
         // skipping. The mark is a position rather than a "clear" flag:
         // audio queued after this call survives however late the
@@ -564,13 +560,6 @@ impl AudioEngine for SysAudioEngine {
             && r > 0
         {
             self.src_sample_rate = r;
-            // Propagate the change into the resampler hint so the
-            // output rate decision matches the stream's actual rate.
-            if r != self.device_rate {
-                self.resample_from = Some(r);
-            } else {
-                self.resample_from = None;
-            }
         }
         // Propagate explicit channel layout through to the routing
         // override, mirroring the existing set_source_layout path.

@@ -251,7 +251,9 @@ pub fn apply_routing(
     routing: Routing,
 ) -> Vec<f32> {
     match routing {
-        Routing::Passthrough => to_f32_passthrough(frame, src_format, src_channels),
+        Routing::Passthrough => {
+            super::audio_convert::to_f32_interleaved(frame, src_format, src_channels, src_channels)
+        }
         Routing::Downmix { mode, out_channels } => {
             // Decode every input channel to f32 into a planar scratch
             // buffer, then run the matrix. Going planar first costs one
@@ -261,26 +263,6 @@ pub fn apply_routing(
             apply_matrix(&planes, src_layout, mode, out_channels)
         }
     }
-}
-
-/// Fast path: same channel count source vs. destination. We still
-/// have to convert the sample format (S16/F32/etc.) to interleaved
-/// f32, but no mixing.
-fn to_f32_passthrough(
-    frame: &AudioFrame,
-    src_format: oxideav_core::SampleFormat,
-    src_channels: u16,
-) -> Vec<f32> {
-    let in_ch = src_channels.max(1) as usize;
-    let n = frame.samples as usize;
-    let format = super::audio_convert::reconcile_format(frame, src_format, src_channels);
-    let mut out = Vec::with_capacity(n * in_ch);
-    for i in 0..n {
-        for c in 0..in_ch {
-            out.push(sample_to_f32(frame, format, src_channels, c, i));
-        }
-    }
-    out
 }
 
 /// Decode the input frame into one f32 vector per source channel

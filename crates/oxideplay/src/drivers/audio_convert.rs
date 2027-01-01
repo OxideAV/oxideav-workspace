@@ -23,25 +23,29 @@ use oxideav_core::{AudioFrame, SampleFormat};
 /// keeps its constructor default (F32) and wrong-strides into a buffer
 /// half the expected size. This helper inspects the actual buffer and
 /// returns a SampleFormat whose stride fits, preserving the cached
-/// format's planar/interleaved + float/int family when downgrading.
+/// format's numeric family when the byte width changes. For multichannel
+/// frames, the number of planes distinguishes packed and planar storage.
 pub fn reconcile_format(frame: &AudioFrame, cached: SampleFormat, channels: u16) -> SampleFormat {
     let in_ch = channels.max(1) as usize;
     let n = frame.samples as usize;
     if n == 0 || frame.data.is_empty() || frame.data[0].is_empty() {
         return cached;
     }
-    let cached_bps = cached.bytes_per_sample();
-    let planar = cached.is_planar();
+    let planar = match frame.data.len() {
+        1 if in_ch > 1 && frame.data[0].len() >= n * in_ch * cached.bytes_per_sample() => false,
+        planes if planes == in_ch && in_ch > 1 => true,
+        _ => cached.is_planar(),
+    };
     let plane_bytes = if planar {
         frame.data[0].len()
     } else {
-        frame.data[0].len() / in_ch.max(1)
+        frame.data[0].len() / in_ch
     };
-    if plane_bytes >= n.saturating_mul(cached_bps) {
+    let width = (plane_bytes / n).clamp(1, cached.bytes_per_sample());
+    if planar == cached.is_planar() && width == cached.bytes_per_sample() {
         return cached;
     }
-    let actual_bps = (plane_bytes / n).max(1);
-    pick_format(actual_bps, planar, cached.is_float()).unwrap_or(cached)
+    pick_format(width, planar, cached.is_float()).unwrap_or(cached)
 }
 
 fn pick_format(bps: usize, planar: bool, prefer_float: bool) -> Option<SampleFormat> {
@@ -187,6 +191,44 @@ pub fn to_f32_interleaved(
     let n = frame.samples as usize;
     let out_ch = out_channels.max(1) as usize;
     let format = reconcile_format(frame, src_format, src_channels);
+    // Select the decoder once per buffer in the common passthrough case.
+    // Keep the checked per-sample path for truncated planes and mixing.
+    if in_ch == out_ch
+        && !format.is_planar()
+        && let Some(data) = frame
+            .data
+            .first()
+            .and_then(|buf| buf.get(..n * in_ch * format.bytes_per_sample()))
+    {
+        match format {
+            SampleFormat::F32 => {
+                return data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(f32::from_le_bytes)
+                    .collect();
+            }
+            SampleFormat::S16 => {
+                return data
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&b| i16::from_le_bytes(b) as f32 / 32768.0)
+                    .collect();
+            }
+            SampleFormat::S32 => {
+                return data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&b| i32::from_le_bytes(b) as f32 / 2_147_483_648.0)
+                    .collect();
+            }
+            _ => {}
+        }
+    }
     let mut out = Vec::with_capacity(n * out_ch);
 
     // Up/down-mix by duplicating or averaging channels.
@@ -211,32 +253,76 @@ pub fn to_f32_interleaved(
     out
 }
 
-/// Dumb linear-interpolation resampler over f32 interleaved input.
-/// Good enough for playback; not used for transcoding (see
-/// `oxideav-audio-filter` for that).
-pub fn resample_linear(src: &[f32], src_rate: u32, dst_rate: u32, channels: usize) -> Vec<f32> {
-    if src.is_empty() || channels == 0 || src_rate == 0 || dst_rate == 0 {
-        return Vec::new();
+/// Streaming linear interpolation for playback. Each incoming sample
+/// closes one interval. The first interval extends the first sample
+/// backwards, so no lookahead or final drain is required.
+#[derive(Default)]
+pub struct LinearResampler {
+    shape: Option<(u32, u32, usize)>,
+    phase: u64,
+    previous: Vec<f32>,
+    output: Vec<f32>,
+}
+
+impl LinearResampler {
+    pub fn reset(&mut self) {
+        self.shape = None;
+        self.phase = 0;
+        self.previous.clear();
     }
-    let in_frames = src.len() / channels;
-    if in_frames == 0 {
-        return Vec::new();
-    }
-    let out_frames = (in_frames as u64 * dst_rate as u64 / src_rate as u64) as usize;
-    let mut out = Vec::with_capacity(out_frames * channels);
-    for i in 0..out_frames {
-        let pos = (i as f64) * (src_rate as f64) / (dst_rate as f64);
-        let idx = pos.floor() as usize;
-        let frac = (pos - idx as f64) as f32;
-        let idx_a = idx.min(in_frames - 1);
-        let idx_b = (idx + 1).min(in_frames - 1);
-        for c in 0..channels {
-            let a = src[idx_a * channels + c];
-            let b = src[idx_b * channels + c];
-            out.push(a + (b - a) * frac);
+
+    /// Borrow the input at native rate, or reuse the scratch buffer.
+    /// The caller may apply gain in place without changing the history.
+    pub fn process<'a>(
+        &'a mut self,
+        src: &'a mut [f32],
+        src_rate: u32,
+        dst_rate: u32,
+        channels: usize,
+    ) -> &'a mut [f32] {
+        let shape = Some((src_rate, dst_rate, channels));
+        if self.shape != shape {
+            self.reset();
+            self.shape = shape;
         }
+        if channels == 0 || src_rate == 0 || dst_rate == 0 || src.len() < channels {
+            return &mut [];
+        }
+        let frames = src.len() / channels;
+        if src_rate == dst_rate {
+            return &mut src[..frames * channels];
+        }
+        let (step, interval) = (u64::from(src_rate), u64::from(dst_rate));
+        self.output.clear();
+        let count = (frames as u64 * interval + self.phase) / step;
+        self.output.reserve(count as usize * channels);
+        let mut prev = if self.previous.is_empty() {
+            &src[..channels]
+        } else {
+            &self.previous[..]
+        };
+        for current in src.chunks_exact(channels) {
+            // After n input frames we have emitted floor(n * dst / src)
+            // frames. Carry the remainder across packet boundaries.
+            self.phase += interval;
+            while self.phase >= step {
+                self.phase -= step;
+                if self.phase == 0 {
+                    self.output.extend_from_slice(current);
+                } else {
+                    let fraction = (interval - self.phase) as f32 / interval as f32;
+                    for (&a, &b) in prev.iter().zip(current) {
+                        self.output.push(a + (b - a) * fraction);
+                    }
+                }
+            }
+            prev = current;
+        }
+        self.previous.clear();
+        self.previous
+            .extend_from_slice(&src[(frames - 1) * channels..frames * channels]);
+        &mut self.output
     }
-    out
 }
 
 #[cfg(test)]
@@ -293,5 +379,125 @@ mod tests {
         let frame = s16_stereo_frame(8);
         // i past end → must not panic; returns 0.0.
         assert_eq!(sample_to_f32(&frame, SampleFormat::S16, 2, 0, 999), 0.0);
+    }
+    #[test]
+    fn packed_pcm_matches_individual_sample_reads_ignoring_padding() {
+        for format in [SampleFormat::S16, SampleFormat::S32, SampleFormat::F32] {
+            let mut data = Vec::new();
+            for v in -127..=127i32 {
+                match format {
+                    SampleFormat::S16 => data.extend((v as i16 * 256).to_le_bytes()),
+                    SampleFormat::S32 => data.extend((v * 16_777_216).to_le_bytes()),
+                    _ => data.extend((v as f32 / 128.0).to_le_bytes()),
+                }
+            }
+            data.extend([23u8; 16]);
+            let frame = AudioFrame {
+                samples: 85,
+                pts: None,
+                data: vec![data],
+            };
+            let reference: Vec<_> = (0..255)
+                .map(|i| sample_to_f32(&frame, format, 3, i % 3, i / 3))
+                .collect();
+            assert_eq!(to_f32_interleaved(&frame, format, 3, 3), reference);
+        }
+    }
+
+    #[test]
+    fn plane_count_corrects_stale_format_hints() {
+        let planar = AudioFrame {
+            samples: 2,
+            pts: None,
+            data: vec![
+                [0.25f32, 0.75]
+                    .into_iter()
+                    .flat_map(f32::to_le_bytes)
+                    .collect(),
+                [-0.5f32, -1.0]
+                    .into_iter()
+                    .flat_map(f32::to_le_bytes)
+                    .collect(),
+            ],
+        };
+        assert_eq!(
+            to_f32_interleaved(&planar, SampleFormat::F32, 2, 2),
+            [0.25, -0.5, 0.75, -1.0]
+        );
+        let packed = s16_stereo_frame(3);
+        assert_eq!(
+            to_f32_interleaved(&packed, SampleFormat::S16P, 2, 2),
+            to_f32_interleaved(&packed, SampleFormat::S16, 2, 2)
+        );
+        let short = AudioFrame {
+            samples: 2,
+            pts: None,
+            data: vec![vec![0, 64, 0, 128], vec![0, 32]],
+        };
+        assert_eq!(
+            to_f32_interleaved(&short, SampleFormat::F32, 2, 2),
+            [0.5, 0.25, -1.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn resampling_is_independent_of_packet_boundaries() {
+        for (src, dst) in [
+            (44_100, 48_000),
+            (48_000, 44_100),
+            (8_000, 48_000),
+            (48_000, 8_000),
+        ] {
+            for ch in [1, 2, 6] {
+                let mut samples: Vec<_> =
+                    (0..4103 * ch).map(|v| (v % 251) as f32 / 251.0).collect();
+                let reference = LinearResampler::default()
+                    .process(&mut samples, src, dst, ch)
+                    .to_vec();
+                assert_eq!(reference.len(), 4103 * dst as usize / src as usize * ch);
+                for size in [1, 31, 1024] {
+                    let mut converter = LinearResampler::default();
+                    let mut actual = Vec::new();
+                    for chunk in samples.chunks_mut(size * ch) {
+                        actual.extend_from_slice(converter.process(chunk, src, dst, ch));
+                        assert!(converter.process(&mut [], src, dst, ch).is_empty());
+                    }
+                    assert_eq!(actual.len(), reference.len());
+                    assert!(
+                        actual == reference,
+                        "{src} to {dst}, {ch} channels, packets of {size}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn interpolation_continues_across_packets_until_seek_or_rate_change() {
+        let mut r = LinearResampler::default();
+        assert_eq!(r.process(&mut [0.0, 1.0], 2, 3, 2), [0.0, 1.0]);
+        let mut packet = [0.75, -0.5];
+        let mixed = r.process(&mut packet, 2, 3, 2);
+        assert_eq!(mixed, [0.25, 0.5, 0.75, -0.5]);
+        mixed.fill(0.0);
+        assert_eq!(r.process(&mut [0.0, 1.0], 2, 3, 2), [0.25, 0.5]);
+        r.reset();
+        assert_eq!(r.process(&mut [0.75, -0.5], 2, 3, 2), [0.75, -0.5]);
+        assert_eq!(r.process(&mut [0.0, 0.5], 2, 2, 2), [0.0, 0.5]);
+        assert_eq!(r.process(&mut [1.0, 1.0], 2, 3, 2), [1.0, 1.0]);
+        assert_eq!(r.process(&mut [0.5], 2, 3, 1), [0.5]);
+        for (src, dst, ch) in [(0, 3, 1), (2, 0, 1), (2, 3, 0), (2, 3, 2)] {
+            assert!(r.process(&mut [0.5], src, dst, ch).is_empty());
+        }
+    }
+
+    #[test]
+    fn many_aac_packets_keep_the_device_clock_in_sync() {
+        let mut r = LinearResampler::default();
+        let mut count = 0;
+        for _ in 0..4410 {
+            count += r.process(&mut [0.0; 1024], 44_100, 48_000, 1).len();
+        }
+        assert_eq!(count, 4800 * 1024);
     }
 }
