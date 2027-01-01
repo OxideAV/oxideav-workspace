@@ -37,13 +37,13 @@ winit = [
     "dep:pollster",
     "dep:objc2",
     "dep:objc2-metal",
-    "egui",
+    "dep:egui",
+    "dep:egui-wgpu",
+    "dep:egui-winit",
 ]
-# Mouse-driven on-screen overlay (play/pause, seek bar, volume) drawn
-# on top of the wgpu video surface. Only meaningful when `winit` is
-# also on; gated separately so a downstream consumer can disable the
-# UI without losing the wgpu renderer.
-egui = ["dep:egui", "dep:egui-wgpu", "dep:egui-winit"]
+# The overlay needs winit's platform backends even when callers
+# enable only --features egui.
+egui = ["winit"]
 # oxideav-sysaudio: runtime-loaded ALSA / PulseAudio / WASAPI /
 # CoreAudio. Enables `--ao sysaudio` and direct driver names like
 # `--ao pulse`, `--ao alsa`. `ringbuf` is the SPSC buffer between the
@@ -107,7 +107,7 @@ oxideav-render-vulkan = { workspace = true, optional = true }
 # winit 0.30, matching the renderer above. egui-winit needs default
 # features off so it doesn't pull in clipboard / arboard, which drag
 # in C deps on Linux.
-egui = { version = "0.34", optional = true, default-features = false }
+egui = { version = "0.34", optional = true, default-features = false, features = ["default_fonts"] }
 egui-wgpu = { version = "0.34", optional = true, default-features = false, features = ["winit"] }
 egui-winit = { version = "0.34", optional = true, default-features = false, features = ["links"] }
 

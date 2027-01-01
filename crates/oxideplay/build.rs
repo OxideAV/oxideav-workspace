@@ -14,7 +14,7 @@ fn main() {
     let windowing = env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("fullrust");
     for (feature, cfg) in [
         ("WINIT", "oxideplay_winit"),
-        ("EGUI", "oxideplay_egui"),
+        ("WINIT", "oxideplay_egui"),
         ("VIEWER_GPU", "oxideplay_viewer_gpu"),
     ] {
         if windowing && env::var_os(format!("CARGO_FEATURE_{feature}")).is_some() {

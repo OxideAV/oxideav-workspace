@@ -647,6 +647,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn controls_render_with_readable_glyphs_even_without_system_fonts() {
+        let ctx = egui::Context::default();
+        let mut state = OverlayState {
+            duration: Some(Duration::from_secs(60)),
+            position: Duration::from_secs(17),
+            codec_name: Some("test".to_string()),
+            video_size: Some((640, 360)),
+            seekable: true,
+            ..Default::default()
+        };
+        let mut stats = true;
+        for playing in [false, true] {
+            state.playing = playing;
+            let frame = ctx.run_ui(Default::default(), |ui| {
+                paint_overlay(ui.ctx(), 1.0, &mut state, &mut stats, &mut Vec::new());
+                let label = ui.painter().layout_no_wrap(
+                    "01:23".into(),
+                    FontId::proportional(16.0),
+                    Color32::WHITE,
+                );
+                assert!(label.size().x > 12.0, "missing overlay fonts");
+            });
+            assert!(!frame.shapes.is_empty());
+        }
+    }
+
+    #[test]
     fn format_dur_under_hour() {
         assert_eq!(format_dur(Duration::from_secs(0)), "00:00");
         assert_eq!(format_dur(Duration::from_secs(65)), "01:05");
