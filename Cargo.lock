@@ -3883,7 +3883,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-utvideo"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "criterion 0.5.1",
  "oxideav-core",
