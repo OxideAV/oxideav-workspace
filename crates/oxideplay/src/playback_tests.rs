@@ -219,7 +219,7 @@ fn play_late(
         let mut reg = Registries::new();
         oxideav_meta::register_all(&mut reg);
         test_media::register(&mut reg);
-        crate::hls_input::install(&mut reg);
+        crate::hls_input::install(&mut reg, Default::default());
         let job = Job::from_json(&job.to_string()).expect("job");
         let (tx, rx) = mpsc::sync_channel::<EngineMsg>(32);
         let handle = Executor::new(&job, &reg)

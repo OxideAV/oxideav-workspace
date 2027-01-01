@@ -41,7 +41,7 @@ fn local(rel: &str) -> String {
 fn context() -> RuntimeContext {
     let mut ctx = RuntimeContext::new();
     oxideav_meta::register_all(&mut ctx);
-    hls_input::install(&mut ctx);
+    hls_input::install(&mut ctx, Default::default());
     ctx
 }
 

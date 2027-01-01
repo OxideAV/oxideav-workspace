@@ -76,12 +76,27 @@ oxideav probe https://example.com/live/master.m3u8
 #     Stream #1 [Audio]  codec=aac  ...  audio 2ch @ 48000 Hz
 oxideav remux https://example.com/vod/master.m3u8 episode.mkv   # packets copied
 oxideav transcode ladder/master.m3u8 out.mp4 --codec-video h264
+oxideav probe ladder/master.m3u8 --hls-max-bandwidth 2500000
+oxideplay --hls-max-resolution 1280x720 --hls-audio-language ja,en ladder/master.m3u8
 ```
+
+Both tools accept the following input preferences for HLS, including inputs
+opened by jobs. Selection stays fixed during playback or conversion.
+
+| Option | Effect |
+| --- | --- |
+| `--hls-max-resolution WIDTHxHEIGHT` | Prefer variants that fit both dimensions. Unknown sizes qualify. |
+| `--hls-max-bandwidth BPS` | Prefer a peak bitrate at or below this value in bits per second. Applied after resolution. |
+| `--hls-variant INDEX` | Prefer a zero-based playlist entry. Replaces the two limits. A missing or unplayable entry falls back to automatic selection. |
+| `--hls-audio-language TAG[,TAG…]` | Try each language in order, preferring an exact tag then its primary language. Can be repeated. |
+| `--hls-honor-start` | Begin a completed presentation at the segment containing its `EXT-X-START` offset. |
+
+Each limit applies only when at least one remaining variant fits it.
 
 - Segments are fragmented MP4, MPEG-2 transport streams or packed
   audio; `AES-128` segments are decrypted (the key is fetched once).
   `SAMPLE-AES` and other key formats are reported as unsupported.
-- Of a Multivariant Playlist, the variant with the highest `BANDWIDTH`
+- By default, the variant with the highest `BANDWIDTH`
   whose `CODECS` all have a decoder in this build is read, with its
   default audio rendition. Variants nothing here can decode are never
   fetched.

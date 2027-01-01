@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 
+mod hls_args;
 mod hls_input;
 
 #[derive(Parser)]
@@ -22,6 +23,9 @@ mod hls_input;
     disable_help_subcommand = true
 )]
 struct Cli {
+    #[command(flatten)]
+    hls: hls_args::HlsArgs,
+
     /// Prefetch buffer size in MiB for input sources. Default 0 (no
     /// buffering) — use a positive value for HTTP inputs to absorb jitter.
     #[arg(long, default_value_t = 0, global = true)]
@@ -352,7 +356,7 @@ fn main() -> ExitCode {
     }
     // HLS inputs: the playlist's own URI, a fetcher for its segments
     // and the decodable codecs, for every command that opens an input.
-    hls_input::install(&mut registries);
+    hls_input::install(&mut registries, cli.hls.options());
     // Backward-compat: keep a `sources` reference for sub-commands that
     // still take it explicitly. The unified `RuntimeContext` already
     // carries the same registry, so `&registries.sources` and `&sources`

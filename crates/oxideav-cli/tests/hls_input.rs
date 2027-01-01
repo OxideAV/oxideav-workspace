@@ -141,3 +141,75 @@ fn remux_copies_the_packets() {
     assert!(outputs[0].len() > 10_000);
     assert!(outputs[0] == outputs[1], "clear and decrypted remux alike");
 }
+
+#[test]
+fn hls_preferences_apply_before_a_variant_or_rendition_is_fetched() {
+    let server = FixtureServer::start(fixtures());
+    let master = std::fs::read_to_string(fixtures().join("fmp4/master.m3u8")).unwrap();
+    let extra = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"group_aud\",NAME=\"Japanese\",LANGUAGE=\"ja\",URI=\"ja.m3u8\"";
+    let master = master.replacen(
+        "#EXT-X-STREAM-INF",
+        &format!("{extra}\n#EXT-X-STREAM-INF"),
+        1,
+    );
+    server.set_versions("/plain/fmp4/localized.m3u8", vec![master.into_bytes()]);
+    server.set_versions(
+        "/plain/fmp4/ja.m3u8",
+        vec![std::fs::read(fixtures().join("fmp4/audio.m3u8")).unwrap()],
+    );
+    let uri = server.url("/plain/fmp4/localized.m3u8");
+    for (flag, value) in [
+        ("--hls-variant", "0"),
+        ("--hls-max-bandwidth", "12000"),
+        ("--hls-max-resolution", "64x48"),
+    ] {
+        server.clear_seen();
+        let r = oxideav(&[
+            "probe",
+            &uri,
+            flag,
+            value,
+            "--hls-audio-language",
+            "fr,ja-JP",
+        ]);
+        assert!(r.ok, "{flag}: {}", r.stderr);
+        assert!(r.stdout.contains("video 64x48"), "{}", r.stdout);
+        let paths: Vec<_> = server.seen().into_iter().map(|s| s.path).collect();
+        assert!(paths.iter().any(|p| p.ends_with("/ja.m3u8")), "{paths:?}");
+        assert!(
+            !paths
+                .iter()
+                .any(|p| p.ends_with("/audio.m3u8") || p.contains("high")),
+            "{paths:?}"
+        );
+    }
+}
+
+#[test]
+fn completed_playlist_start_offset_is_opt_in() {
+    let server = FixtureServer::start(fixtures());
+    let playlist = std::fs::read_to_string(fixtures().join("ts/media.m3u8"))
+        .unwrap()
+        .replacen("#EXTINF:", "#EXT-X-START:TIME-OFFSET=-1.5\n#EXTINF:", 1);
+    server.set_versions("/plain/ts/start.m3u8", vec![playlist.into_bytes()]);
+    let uri = server.url("/plain/ts/start.m3u8");
+    for (args, first) in [
+        (vec!["probe", &uri[..]], "/plain/ts/s0.ts"),
+        (
+            vec!["--hls-honor-start", "probe", &uri[..]],
+            "/plain/ts/s2.ts",
+        ),
+    ] {
+        server.clear_seen();
+        let r = oxideav(&args);
+        assert!(r.ok, "{}", r.stderr);
+        let requests: Vec<_> = server
+            .seen()
+            .into_iter()
+            .map(|s| s.path)
+            .filter(|path| path.ends_with(".ts"))
+            .collect();
+        assert!(requests.iter().any(|s| s == first), "{requests:?}");
+        assert!(requests.iter().all(|s| s.as_str() >= first), "{requests:?}");
+    }
+}

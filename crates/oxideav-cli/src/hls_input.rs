@@ -36,7 +36,7 @@ const MAX_PLAYLIST_BYTES: u64 = 8 << 20;
 
 /// Wire the `hls` container of `ctx` to its source drivers and codec
 /// registry. Call once, after every `register`.
-pub fn install(ctx: &mut RuntimeContext) {
+pub fn install(ctx: &mut RuntimeContext, options: HlsOptions) {
     ctx.sources.register_bytes("file", open_file);
     #[cfg(not(target_os = "fullrust"))]
     {
@@ -45,7 +45,7 @@ pub fn install(ctx: &mut RuntimeContext) {
     }
     oxideav_hls::set_default_fetch(Some(Arc::new(|| Box::new(SegmentFetch) as Box<dyn Fetch>)));
     oxideav_hls::set_default_options(Some(
-        HlsOptions::new()
+        options
             .with_decoders_of(&ctx.codecs)
             // The next segment arrives while this one is decoded.
             .with_threaded(true),

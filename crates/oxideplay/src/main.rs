@@ -19,6 +19,8 @@ mod drivers;
 mod engine;
 mod events;
 /// HLS inputs: shared with the `oxideav` command line.
+#[path = "../../oxideav-cli/src/hls_args.rs"]
+mod hls_args;
 #[path = "../../oxideav-cli/src/hls_input.rs"]
 mod hls_input;
 mod hwaccel;
@@ -70,6 +72,9 @@ const FRAME_CAP: usize = 32;
     about = "Play a media file via the oxideav library — pick video + audio outputs independently with --vo / --ao"
 )]
 struct Cli {
+    #[command(flatten)]
+    hls: hls_args::HlsArgs,
+
     /// Input media URI: a local path, file:// URL, or http(s):// URL.
     /// An HLS playlist (`.m3u8`, on disk or over HTTP) plays as the
     /// presentation it describes; a live one has no duration and
@@ -492,7 +497,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     if cli.dry_run {
         let mut registries = Registries::new();
         oxideav_meta::register_all(&mut registries);
-        hls_input::install(&mut registries);
+        hls_input::install(&mut registries, cli.hls.options());
         let input = cli
             .input
             .as_deref()
@@ -509,7 +514,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     // HLS inputs: the playlist's own URI, a fetcher for its segments
     // and the decodable codecs — for the opens below and for the
     // executor's, which happen on its own threads.
-    hls_input::install(&mut registries);
+    hls_input::install(&mut registries, cli.hls.options());
 
     // Load or synthesise the job JSON. Plain playback emits a trivial
     // `@in → @display` graph so it goes through the same Executor
