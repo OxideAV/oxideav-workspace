@@ -61,13 +61,6 @@ pub struct SysAudioEngine {
     device_rate: u32,
     /// Device-side channel count.
     device_channels: u16,
-    /// True when the open downgraded the requested layout to stereo
-    /// because the device couldn't take the requested count. Triggers
-    /// the downmix path even on `--no-downmix` (with a stderr warning
-    /// from the open path).
-    #[allow(dead_code)]
-    fallback_to_stereo: bool,
-
     /// Ring slots written since the stream opened — monotonic.
     slots_pushed: u64,
     /// Value of `slots_pushed` at the last flush: the callback skips
@@ -200,11 +193,13 @@ impl SysAudioEngine {
         // WASAPI, ALSA all enforce that internally). Clamp the upper bound
         // here so a malformed source advertising 24ch doesn't trip the
         // backend's own clamp silently — but lift the legacy `clamp(1, 2)`.
-        let want = channels.clamp(1, 8);
+        let want = policy.device_channels(channels, 8)?;
 
         let first_attempt = Self::open_inner(driver, output, sample_rate, want);
         match first_attempt {
             Ok(mut eng) => {
+                policy.check_channels(channels, eng.device_channels)?;
+                eng.src_channels = channels.max(1);
                 eng.downmix_policy = policy;
                 Ok(eng)
             }
@@ -217,7 +212,8 @@ impl SysAudioEngine {
                     driver.name()
                 );
                 let mut eng = Self::open_inner(driver, output, sample_rate, 2)?;
-                eng.fallback_to_stereo = true;
+                policy.check_channels(channels, eng.device_channels)?;
+                eng.src_channels = channels.max(1);
                 eng.downmix_policy = policy;
                 Ok(eng)
             }
@@ -300,7 +296,6 @@ impl SysAudioEngine {
             producer,
             device_rate: fmt.sample_rate,
             device_channels: fmt.channels,
-            fallback_to_stereo: false,
             slots_pushed: 0,
             discard_before,
             samples_played,
@@ -415,8 +410,11 @@ impl AudioEngine for SysAudioEngine {
         // table `CodecParameters::resolved_layout()` uses. The frame
         // itself no longer carries a channel count — it's on the
         // stream's `CodecParameters` and was cached at stream open.
+        self.downmix_policy
+            .check_channels(self.src_channels, self.device_channels)?;
         let layout = self
             .source_layout_override
+            .filter(|l| l.channel_count() == self.src_channels)
             .unwrap_or_else(|| ChannelLayout::from_count(self.src_channels));
         let routing = self.current_routing(layout);
         let mut buf = apply_routing(frame, self.src_format, self.src_channels, layout, routing);

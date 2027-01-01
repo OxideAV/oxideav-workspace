@@ -133,9 +133,7 @@ pub trait AudioEngine: Send {
     }
     /// Tell the engine the *source*'s authoritative speaker layout (as
     /// surfaced by `CodecParameters::resolved_layout`). Audio engines
-    /// that do surround-aware downmix (sysaudio) consult this to pick
-    /// the right matrix; the SDL2 / null engines no-op. Default impl
-    /// is a no-op so existing engines compile unchanged.
+    /// that do surround-aware downmix consult this to pick the matrix.
     fn set_source_layout(&mut self, _layout: Option<ChannelLayout>) {}
 
     /// Tell the engine the source's stream-level audio shape (sample

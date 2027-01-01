@@ -1,49 +1,15 @@
-//! Surround-aware audio routing between decoder and `sysaudio` output.
+//! Shared speaker routing for SDL2 and sysaudio playback.
 //!
-//! Sits between the decoder's [`AudioFrame`] (which can carry anything
-//! from mono up to 7.1 + LFE) and the `sysaudio` device — which on most
-//! laptops opens stereo even when the source is 5.1, but on a connected
-//! HDMI receiver / USB DAC will report a true 6/8-channel layout.
-//!
-//! The decision tree implemented here:
-//!
-//! ```text
-//! match (src_layout, dev_layout, headphones, user_override) {
-//!     (src, dev, _, None)          if src == dev          => passthrough,
-//!     (_,   _,   _, Some(None))                            => passthrough,
-//!     (src, _,   _, Some(Some(mode)))                      => apply(mode),
-//!     (src, Stereo, Some(true), _) if src.is_surround()    => Binaural,
-//!     (src, Stereo, _,          _) if src.is_surround()    => LoRo,
-//!     (src, Mono,   _,          _)                          => Average,
-//!     (Surround51, Surround50, _,_)                         => DropLfe,
-//!     _                                                    => Truncate,  // fallback
-//! }
-//! ```
-//!
-//! ## Part B integration TODO
-//!
-//! Part B (`oxideav-audio-filter::DownmixFilter`) is not yet committed
-//! at the time this lands. The matrix coefficients used below mirror
-//! ITU-R BS.775 / AC-3 6.1 spec defaults so the audible behaviour is
-//! correct now; once Part B's `DownmixFilter::auto(src, dst)` API
-//! finalises, [`apply_routing`] should delegate to it instead of doing
-//! the matrix multiplication inline. The tracking comment is on every
-//! `// Part B TODO` line below.
-//!
-//! ## Headphone detection
-//!
-//! [`HeadphoneStatus`] is queried from the engine on a slow tick (1 Hz),
-//! never inside the audio callback. macOS implementation lives in
-//! [`crate::drivers::headphones_macos`]; other platforms always return
-//! `Unknown` for now — see that module's docs.
+//! Keep matching channel counts intact. For stereo output, fold the
+//! centre and surround speakers into the front pair. A forced mode
+//! requests stereo at device open, even on a multichannel device.
+//! Headphone detection is available through sysaudio on macOS.
 
-use oxideav_core::{AudioFrame, ChannelLayout, SampleFormat};
+use oxideav_core::{AudioFrame, ChannelLayout, ChannelPosition, Error, Result, SampleFormat};
 
-use crate::drivers::audio_convert::sample_to_f32;
+use crate::drivers::audio_convert::to_f32_interleaved;
 
-/// User-facing downmix mode. Mirrors what Part B's
-/// `DownmixFilter::Mode` will publish; we mirror the names so the CLI
-/// stays stable across the Part B handoff.
+/// User-facing downmix mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownmixMode {
     /// Lo/Ro: industry-standard stereo downmix per ATSC A/52 §7.7.2.
@@ -58,10 +24,7 @@ pub enum DownmixMode {
     /// stereo→mono drop and as a generic fallback when no surround
     /// matrix is appropriate.
     Average,
-    /// HRTF-based binaural rendering — per-channel pan + crosstalk
-    /// suitable for headphones. Today this is implemented as an
-    /// enhanced LoRo with widened side-channel pan; once Part B lands
-    /// it will swap to a real HRTF kernel.
+    /// Headphone mix with crossfeed and wider surround panning.
     Binaural,
 }
 
@@ -78,7 +41,7 @@ impl DownmixMode {
 
 impl std::str::FromStr for DownmixMode {
     type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
             "loro" | "lo/ro" => Ok(Self::LoRo),
             "ltrt" | "lt/rt" => Ok(Self::LtRt),
@@ -105,6 +68,34 @@ pub enum DownmixPolicy {
     /// take the source layout the open will fail (caller's
     /// responsibility to surface the error).
     Forbid,
+}
+
+impl DownmixPolicy {
+    pub fn device_channels(self, source: u16, max: u16) -> Result<u16> {
+        let requested = match self {
+            Self::Force(_) => source.min(2),
+            _ => source,
+        }
+        .clamp(1, max);
+        self.check_channels(source, requested)?;
+        Ok(requested)
+    }
+
+    /// Check the negotiated count too. In particular, never push six
+    /// interleaved samples into a two-channel ring as three frames.
+    pub fn check_channels(self, source: u16, device: u16) -> Result<()> {
+        if self == Self::Forbid && source > device {
+            return Err(Error::other(format!(
+                "--no-downmix needs {source} channels, output supports {device}"
+            )));
+        }
+        if matches!(self, Self::Force(_)) && source > 2 && device != 2 {
+            return Err(Error::other(format!(
+                "--downmix needs stereo output, device opened {device} channels"
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Output of the headphone probe. `Unknown` is the safe default —
@@ -153,26 +144,18 @@ pub enum Routing {
 }
 
 /// The decision-tree implementation. Pure function; testable without
-/// any device. See module-level docs for the table.
+/// any device.
 pub fn decide_routing(
     src: ChannelLayout,
     dst_channels: u16,
     headphones: HeadphoneStatus,
     policy: DownmixPolicy,
 ) -> Routing {
-    // We don't currently inspect the device's `ChannelLayout`
-    // structure — the routing decision is keyed on channel count plus
-    // the source layout's `is_surround()` predicate. That keeps
-    // `DiscreteN(n)` device counts (e.g. 4 from a quad-out box that
-    // doesn't advertise a named layout) from getting forced into the
-    // wrong matrix. If a future round wants to e.g. avoid LFE on a
-    // device that doesn't have an LFE channel, switch on
-    // `ChannelLayout::from_count(dst_channels)` here.
-    let _ = ChannelLayout::from_count(dst_channels);
-
     // 1. User overrides take priority over automatic picks.
     match policy {
-        DownmixPolicy::Forbid => return Routing::Passthrough,
+        DownmixPolicy::Forbid if src.channel_count() >= dst_channels => {
+            return Routing::Passthrough;
+        }
         DownmixPolicy::Force(mode) => {
             // Even a forced mode is a no-op when source already matches
             // device — saves a buffer copy per frame.
@@ -184,7 +167,7 @@ pub fn decide_routing(
                 out_channels: dst_channels,
             };
         }
-        DownmixPolicy::Auto => {}
+        DownmixPolicy::Auto | DownmixPolicy::Forbid => {}
     }
 
     // 2. Same channel count → passthrough. Note we compare by count
@@ -226,224 +209,113 @@ pub fn decide_routing(
     }
 }
 
-/// Apply the chosen [`Routing`] to a decoded frame, producing
-/// f32-interleaved samples ready to push to the device's ring buffer.
-///
-/// `Passthrough` re-uses the existing
-/// [`crate::drivers::audio_convert::to_f32_interleaved`] helper for the
-/// sample-format conversion. `Downmix` dispatches to the per-mode matrix
-/// below.
-///
-/// `src_layout` is the *semantic* speaker layout of the source. It can
-/// be derived from `CodecParameters::resolved_layout()` at stream open
-/// (preferred — picks up explicit container tags) or from
-/// [`ChannelLayout::from_count`] on the frame's `channels` (fallback
-/// when no layout was set).
-///
-/// Part B TODO: once `oxideav_audio_filter::DownmixFilter` lands, swap
-/// the body of the `Downmix` arm for a call into that crate so the
-/// matrices stay in one place.
+/// Convert once, then mix in place when the output fits in the input.
+/// Build coefficients once per packet, outside the sample loop.
 pub fn apply_routing(
     frame: &AudioFrame,
-    src_format: oxideav_core::SampleFormat,
+    src_format: SampleFormat,
     src_channels: u16,
-    src_layout: ChannelLayout,
+    layout: ChannelLayout,
     routing: Routing,
 ) -> Vec<f32> {
-    match routing {
-        Routing::Passthrough => {
-            super::audio_convert::to_f32_interleaved(frame, src_format, src_channels, src_channels)
-        }
-        Routing::Downmix { mode, out_channels } => {
-            // Decode every input channel to f32 into a planar scratch
-            // buffer, then run the matrix. Going planar first costs one
-            // extra copy but keeps the matrix readable per-position
-            // rather than per-byte-offset.
-            let planes = decode_planes_f32(frame, src_format, src_channels);
-            apply_matrix(&planes, src_layout, mode, out_channels)
-        }
-    }
-}
-
-/// Decode the input frame into one f32 vector per source channel
-/// ("planar" representation regardless of the frame's storage). Length
-/// is `channels × samples`.
-fn decode_planes_f32(
-    frame: &AudioFrame,
-    src_format: oxideav_core::SampleFormat,
-    src_channels: u16,
-) -> Vec<Vec<f32>> {
-    let in_ch = src_channels.max(1) as usize;
-    let n = frame.samples as usize;
-    let format = super::audio_convert::reconcile_format(frame, src_format, src_channels);
-    let mut planes: Vec<Vec<f32>> = (0..in_ch).map(|_| Vec::with_capacity(n)).collect();
-    for i in 0..n {
-        for (c, plane) in planes.iter_mut().enumerate() {
-            plane.push(sample_to_f32(frame, format, src_channels, c, i));
-        }
-    }
-    planes
-}
-
-/// Apply the chosen downmix matrix.
-///
-/// The coefficients here are the standard ATSC A/52 §7.7.2 (Lo/Ro) and
-/// the Dolby Pro Logic Lt/Rt encoding equations. The `Binaural` mode is
-/// today an extended Lo/Ro with widened side-channel pan so headphone
-/// listeners get a wider stage; once Part B lands it will swap to a
-/// proper HRTF kernel.
-///
-/// `out_channels`-vs-source-layout mapping:
-/// - out=2: Lo/Ro / Lt/Rt / Binaural / Average all produce stereo.
-/// - out=1: Average — sums every input channel, normalises by `1/N`.
-/// - out=N where 1<N<src.channel_count: drop LFE first, then truncate
-///   to N. Used for the rare 5.1→5.0 (drop LFE) case.
-fn apply_matrix(
-    planes: &[Vec<f32>],
-    layout: ChannelLayout,
-    mode: DownmixMode,
-    out_channels: u16,
-) -> Vec<f32> {
-    let n = planes.first().map(|p| p.len()).unwrap_or(0);
-    let oc = out_channels.max(1) as usize;
-    let mut out = Vec::with_capacity(n * oc);
-
-    // Helper: fetch source channel by ChannelPosition; returns 0.0 if
-    // the layout doesn't carry that position.
-    let get = |i: usize, pos: oxideav_core::ChannelPosition| -> f32 {
-        layout
-            .positions()
-            .iter()
-            .position(|p| *p == pos)
-            .and_then(|c| planes.get(c))
-            .map(|plane| plane[i])
-            .unwrap_or(0.0)
+    let mut samples = to_f32_interleaved(frame, src_format, src_channels, src_channels);
+    let Routing::Downmix { mode, out_channels } = routing else {
+        return samples;
     };
-    use oxideav_core::ChannelPosition::*;
-
-    if oc == 1 {
-        // Mono: arithmetic mean. LFE intentionally excluded; it would
-        // dominate.
-        for i in 0..n {
-            let mut acc = 0.0f32;
-            let mut count = 0u32;
-            for (c, plane) in planes.iter().enumerate() {
-                if matches!(layout.position(c), Some(LowFrequency)) {
-                    continue;
+    let src = usize::from(src_channels.max(1));
+    let dst = usize::from(out_channels.max(1));
+    if dst <= 2 && src >= dst {
+        let named = !layout.positions().is_empty();
+        let mean = dst == 1 || mode == DownmixMode::Average || !named;
+        let voices = (0..src)
+            .filter(|&c| !layout.position(c).is_some_and(|p| p.is_lfe()))
+            .count()
+            .max(1);
+        let weights: Vec<_> = (0..src)
+            .map(|i| {
+                let pos = layout.position(i);
+                if pos.is_some_and(|p| p.is_lfe()) {
+                    [0.0; 2]
+                } else if mean {
+                    [1.0 / voices as f32; 2]
+                } else {
+                    stereo_weights(pos, mode)
                 }
-                acc += plane[i];
-                count += 1;
+            })
+            .collect();
+        for frame in 0..samples.len() / src {
+            let current = &samples[frame * src..][..src];
+            let mut l = 0.0;
+            let mut r = 0.0;
+            for (&value, &[left, right]) in current.iter().zip(&weights) {
+                l += value * left;
+                r += value * right;
             }
-            let count = count.max(1) as f32;
-            out.push(acc / count);
-        }
-        return out;
-    }
-
-    if oc == 2 {
-        // -3 dB ≈ 1/√2 ≈ 0.7071. Centre and surround attenuation per
-        // ATSC A/52 §7.7.2.
-        const HALF_DB3: f32 = std::f32::consts::FRAC_1_SQRT_2;
-        // Wider pan for binaural (-6 dB ≈ 0.5012) — widens the apparent
-        // stage when the listener is on headphones.
-        const HALF_DB6: f32 = 0.501_187_2;
-        for i in 0..n {
-            let l = get(i, FrontLeft);
-            let r = get(i, FrontRight);
-            let c = get(i, FrontCenter);
-            let ls = get(i, SideLeft);
-            let rs = get(i, SideRight);
-            let lb = get(i, BackLeft);
-            let rb = get(i, BackRight);
-            let cs = get(i, BackCenter);
-
-            let (lo, ro) = match mode {
-                // ATSC A/52 §7.7.2 LoRo.
-                DownmixMode::LoRo | DownmixMode::Average => {
-                    let lo = l + HALF_DB3 * c + HALF_DB3 * (ls + lb) + HALF_DB3 * cs;
-                    let ro = r + HALF_DB3 * c + HALF_DB3 * (rs + rb) + HALF_DB3 * cs;
-                    (lo, ro)
-                }
-                // Lt/Rt — surround channels phase-inverted on the
-                // opposite side. Matches Pro Logic encoding.
-                DownmixMode::LtRt => {
-                    let surround = HALF_DB3 * (ls + rs + lb + rb);
-                    let lt = l + HALF_DB3 * c - surround;
-                    let rt = r + HALF_DB3 * c + surround;
-                    (lt, rt)
-                }
-                // Binaural — wider stage (-6 dB on rears, opposite-side
-                // crossfeed on side channels). Approximation of HRTF;
-                // Part B's dedicated filter will replace this.
-                DownmixMode::Binaural => {
-                    let lb = HALF_DB6 * lb;
-                    let rb = HALF_DB6 * rb;
-                    let cross_l = HALF_DB6 * rs;
-                    let cross_r = HALF_DB6 * ls;
-                    let lo = l + HALF_DB3 * c + ls - rb + cross_l + HALF_DB3 * cs;
-                    let ro = r + HALF_DB3 * c + rs - lb + cross_r + HALF_DB3 * cs;
-                    (lo, ro)
-                }
-            };
-            out.push(soft_clip(lo));
-            out.push(soft_clip(ro));
-        }
-        return out;
-    }
-
-    // Generic >2ch downsize: drop LFE, then take the first `oc`
-    // remaining canonical positions in `layout.positions()`. Used for
-    // 5.1→5.0 and the rare 7.1→6.x cases. Falls back to a zero-padded
-    // truncate if the source is `DiscreteN` (no positions).
-    let positions = layout.positions();
-    if positions.is_empty() {
-        // DiscreteN — truncate or zero-pad with no semantic mapping.
-        for i in 0..n {
-            for c in 0..oc {
-                out.push(planes.get(c).map(|p| p[i]).unwrap_or(0.0));
+            samples[frame * dst] = if mean { l } else { soft_clip(l) };
+            if dst == 2 {
+                samples[frame * dst + 1] = if mean { r } else { soft_clip(r) };
             }
         }
-        return out;
+        samples.truncate(samples.len() / src * dst);
+        return samples;
     }
 
-    // Build a table of (output_slot, source_index_in_planes).
-    let mut mapping: Vec<usize> = Vec::with_capacity(oc);
-    for (idx, pos) in positions.iter().enumerate() {
-        if matches!(pos, LowFrequency) {
-            continue;
-        }
-        mapping.push(idx);
-        if mapping.len() == oc {
-            break;
-        }
-    }
-    while mapping.len() < oc {
-        mapping.push(mapping.last().copied().unwrap_or(0));
-    }
-
-    for i in 0..n {
-        for &src_c in &mapping {
-            out.push(planes.get(src_c).map(|p| p[i]).unwrap_or(0.0));
-        }
+    // For wider devices, route by speaker position. Keep LFE in its
+    // correct slot when reducing a height layout to its base speakers.
+    let dest = ChannelLayout::from_count(out_channels);
+    let mapping: Vec<_> = (0..dst)
+        .map(|i| {
+            if src == 1 && dst == 2 {
+                return Some(0);
+            }
+            if layout.positions().is_empty() || dest.positions().is_empty() {
+                return (i < src).then_some(i);
+            }
+            dest.position(i).and_then(|pos| layout.index_of(pos))
+        })
+        .collect();
+    let mut out = Vec::with_capacity(samples.len() / src * dst);
+    for input in samples.chunks_exact(src) {
+        out.extend(
+            mapping
+                .iter()
+                .map(|idx| idx.and_then(|i| input.get(i)).copied().unwrap_or_default()),
+        );
     }
     out
 }
 
-/// -1 dB soft clipper. The matrices above can sum past unity (worst
-/// case 5.1 → stereo with all positive samples is ~2.4 ≈ 7.6 dB);
-/// without clipping the device-side conversion to S16/S24 wraps. A
-/// gentle tanh-based soft-clip keeps the transient peaks contained at
-/// the cost of a touch of harmonic distortion on hot material.
-fn soft_clip(s: f32) -> f32 {
-    // tanh near 1.0 saturates around ±0.96. Below ±0.5 it's linear,
-    // which is the regime LoRo'd content normally lives in.
-    if s.abs() <= 0.5 { s } else { s.tanh() }
+fn stereo_weights(pos: Option<ChannelPosition>, mode: DownmixMode) -> [f32; 2] {
+    use ChannelPosition::*;
+    const C: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    const CROSS: f32 = 0.501_187_2;
+    let Some(pos) = pos else {
+        return [0.5; 2];
+    };
+    match pos {
+        FrontLeft => [1.0, 0.0],
+        FrontRight => [0.0, 1.0],
+        FrontCenter => [C, C],
+        SideLeft | SideRight | BackLeft | BackRight | BackCenter if mode == DownmixMode::LtRt => {
+            [-C, C]
+        }
+        SideLeft | BackLeft if mode == DownmixMode::Binaural => [1.0, CROSS],
+        SideRight | BackRight if mode == DownmixMode::Binaural => [CROSS, 1.0],
+        SideLeft | BackLeft | WideLeft | TopFrontLeft | TopSideLeft | TopBackLeft => [C, 0.0],
+        SideRight | BackRight | WideRight | TopFrontRight | TopSideRight | TopBackRight => [0.0, C],
+        BackCenter => [C, C],
+        _ => [0.5; 2],
+    }
 }
 
-// `SampleFormat` re-exported for the test below — `apply_matrix` itself
-// doesn't need it.
-#[allow(dead_code)]
-const _SAMPLE_FORMAT_USED: Option<SampleFormat> = None;
+/// Linear through half scale, with a smooth transition to saturation.
+fn soft_clip(s: f32) -> f32 {
+    if s.abs() <= 0.5 {
+        s
+    } else {
+        (0.5 + 0.5 * ((s.abs() - 0.5) * 2.0).tanh()).copysign(s)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -622,7 +494,7 @@ mod tests {
         );
         assert_eq!(out.len(), 2);
         // Lo = L + 0.7071*C + 0.7071*Ls = 0.5 + 0.354 + 0.177 = 1.031;
-        // soft-clipped via tanh to ~0.775.
+        // soft-clipped to remain below unity.
         assert!(out[0] > 0.5 && out[0] < 1.0, "got Lo={}", out[0]);
         assert!(out[1] > 0.5 && out[1] < 1.0, "got Ro={}", out[1]);
         // LFE never makes it through.
@@ -682,5 +554,122 @@ mod tests {
             DownmixMode::Binaural
         );
         assert!(DownmixMode::from_str("garbage").is_err());
+    }
+    #[test]
+    fn output_policy_is_checked_before_and_after_negotiation() {
+        let forced = DownmixPolicy::Force(DownmixMode::LtRt);
+        assert_eq!(forced.device_channels(6, 8).unwrap(), 2);
+        assert_eq!(forced.device_channels(1, 8).unwrap(), 1);
+        assert!(forced.check_channels(6, 6).is_err());
+        assert_eq!(DownmixPolicy::Auto.device_channels(6, 8).unwrap(), 6);
+        assert_eq!(DownmixPolicy::Auto.device_channels(6, 2).unwrap(), 2);
+        assert!(DownmixPolicy::Forbid.device_channels(6, 2).is_err());
+        assert!(DownmixPolicy::Forbid.device_channels(10, 8).is_err());
+        assert!(DownmixPolicy::Forbid.check_channels(6, 2).is_err());
+    }
+
+    #[test]
+    fn surround_modes_keep_dialogue_and_handle_surround_polarity() {
+        // Centre, left surround, right surround, LFE.
+        let mut signals = [0.0; 24];
+        for (i, ch) in [2, 4, 5, 3].into_iter().enumerate() {
+            signals[6 * i + ch] = 0.25;
+        }
+        let frame = make_frame(6, &signals);
+        let route = |mode| {
+            apply_routing(
+                &frame,
+                SampleFormat::F32,
+                6,
+                ChannelLayout::Surround51,
+                Routing::Downmix {
+                    mode,
+                    out_channels: 2,
+                },
+            )
+        };
+        let c = 0.25 * std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(route(DownmixMode::LoRo), [c, c, c, 0.0, 0.0, c, 0.0, 0.0]);
+        assert_eq!(route(DownmixMode::LtRt), [c, c, -c, c, -c, c, 0.0, 0.0]);
+        assert_eq!(
+            route(DownmixMode::Average),
+            [0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.0, 0.0]
+        );
+        let phones = route(DownmixMode::Binaural);
+        assert_eq!(phones[0..2], [c, c]);
+        assert!(phones[2] > phones[3] && phones[3] > 0.0);
+        assert_eq!(phones[4..6], [phones[3], phones[2]]);
+        assert_eq!(phones[6..], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn routing_preserves_device_frame_width_and_speaker_positions() {
+        let mix = |layout: ChannelLayout, dst, signals: &[f32]| {
+            let count = layout.channel_count();
+            let frame = make_frame(count, signals);
+            apply_routing(
+                &frame,
+                SampleFormat::F32,
+                count,
+                layout,
+                decide_routing(layout, dst, HeadphoneStatus::No, DownmixPolicy::Auto),
+            )
+        };
+        assert_eq!(
+            mix(ChannelLayout::Mono, 2, &[0.25, -0.5]),
+            [0.25, 0.25, -0.5, -0.5]
+        );
+        assert_eq!(
+            mix(ChannelLayout::DiscreteN(4), 2, &[0.0, 0.5, 0.25, 0.25]),
+            [0.25; 2]
+        );
+        assert_eq!(
+            mix(
+                ChannelLayout::Surround51,
+                5,
+                &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+            ),
+            [0.1, 0.2, 0.3, 0.5, 0.6]
+        );
+        assert_eq!(
+            mix(
+                ChannelLayout::Surround512,
+                6,
+                &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
+            ),
+            [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+        );
+        let height = mix(
+            ChannelLayout::Surround512,
+            2,
+            &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0],
+        );
+        assert!(height[0] > 0.0 && height[1] == 0.0);
+        for &layout in ChannelLayout::NAMED {
+            for dst in 1..=8 {
+                let n = layout.channel_count() as usize;
+                let out = mix(layout, dst, &vec![0.1; n * 3]);
+                assert_eq!(out.len(), 3 * dst as usize);
+                assert!(
+                    out.chunks_exact(dst as usize)
+                        .all(|chunk| chunk == &out[..dst as usize])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn soft_limiter_is_monotone_across_the_knee() {
+        let mut prev = -1.0;
+        for step in -3000..=3000 {
+            let s = step as f32 / 1000.0;
+            let y = soft_clip(s);
+            assert!(y >= prev && y <= 1.0);
+            assert_eq!(y, -soft_clip(-s));
+            if s.abs() <= 0.5 {
+                assert_eq!(y, s);
+            }
+            prev = y;
+        }
     }
 }

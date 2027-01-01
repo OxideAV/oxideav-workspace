@@ -12,9 +12,12 @@ use std::ptr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxideav_core::{AudioFrame, CodecParameters, Error, Result, SampleFormat};
+use oxideav_core::{AudioFrame, ChannelLayout, CodecParameters, Error, Result, SampleFormat};
 
-use crate::drivers::audio_convert::{LinearResampler, to_f32_interleaved};
+use crate::drivers::audio_convert::LinearResampler;
+use crate::drivers::audio_routing::{
+    DownmixPolicy, HeadphoneStatus, apply_routing, decide_routing,
+};
 use crate::drivers::engine::AudioEngine;
 use crate::drivers::sdl2_loader::{self as ldr, SDL_AudioDeviceID, SDL_AudioSpec, Sdl2Lib};
 use crate::drivers::sdl2_root::{self, SubsystemGuard};
@@ -28,6 +31,8 @@ pub struct SdlAudioEngine {
     /// Bytes per output sample frame (channels * sizeof(f32) = ch * 4).
     bytes_per_frame: u32,
     output_channels: u16,
+    policy: DownmixPolicy,
+    layout: Option<ChannelLayout>,
     /// The buffer SDL hands to the device in one go.
     buffer: Duration,
     /// Total bytes ever pushed to SDL via `SDL_QueueAudio`.
@@ -48,10 +53,10 @@ pub struct SdlAudioEngine {
 unsafe impl Send for SdlAudioEngine {}
 
 impl SdlAudioEngine {
-    pub fn new(sample_rate: u32, channels: u16) -> Result<Self> {
+    pub fn new(sample_rate: u32, src_channels: u16, policy: DownmixPolicy) -> Result<Self> {
+        let channels = policy.device_channels(src_channels, 2)?;
         let guard = sdl2_root::acquire(sdl2_root::AUDIO_MASK)?;
         let lib = guard.lib().clone();
-        let channels = channels.clamp(1, 2);
         let bytes_per_frame = (channels as u32) * 4;
         let desired = SDL_AudioSpec {
             freq: sample_rate as c_int,
@@ -102,6 +107,8 @@ impl SdlAudioEngine {
             sample_rate,
             bytes_per_frame,
             output_channels: channels,
+            policy,
+            layout: None,
             buffer: Duration::from_secs_f64(
                 f64::from(obtained.samples) / f64::from(sample_rate.max(1)),
             ),
@@ -109,7 +116,7 @@ impl SdlAudioEngine {
             volume: 1.0,
             paused: false,
             src_format: SampleFormat::F32,
-            src_channels: channels,
+            src_channels,
             src_sample_rate: sample_rate,
             resampler: LinearResampler::default(),
         })
@@ -129,15 +136,19 @@ impl AudioEngine for SdlAudioEngine {
         if frame.samples == 0 {
             return Ok(());
         }
-        // Stream-level format / channels / sample rate now live on the
-        // cached `src_*` fields populated by `set_source_audio_params`,
-        // not on the frame.
-        let mut buf = to_f32_interleaved(
-            frame,
-            self.src_format,
-            self.src_channels,
+        self.policy
+            .check_channels(self.src_channels, self.output_channels)?;
+        let layout = self
+            .layout
+            .filter(|l| l.channel_count() == self.src_channels)
+            .unwrap_or_else(|| ChannelLayout::from_count(self.src_channels));
+        let routing = decide_routing(
+            layout,
             self.output_channels,
+            HeadphoneStatus::Unknown,
+            self.policy,
         );
+        let mut buf = apply_routing(frame, self.src_format, self.src_channels, layout, routing);
         let final_buf = self.resampler.process(
             &mut buf,
             self.src_sample_rate,
@@ -238,7 +249,12 @@ impl AudioEngine for SdlAudioEngine {
         )
     }
 
+    fn set_source_layout(&mut self, layout: Option<ChannelLayout>) {
+        self.layout = layout;
+    }
+
     fn set_source_audio_params(&mut self, params: &CodecParameters) {
+        self.layout = params.resolved_layout();
         if let Some(f) = params.sample_format {
             self.src_format = f;
         }

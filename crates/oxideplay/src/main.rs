@@ -416,7 +416,7 @@ fn select_audio(
         "auto" => auto_audio(sr, ch, policy),
         #[cfg(feature = "sdl2")]
         "sdl2" => Ok(Some(Box::new(
-            crate::drivers::sdl2_audio::SdlAudioEngine::new(sr, ch)?,
+            crate::drivers::sdl2_audio::SdlAudioEngine::new(sr, ch, policy)?,
         ))),
         #[cfg(feature = "sysaudio")]
         _ => Ok(Some(Box::new(
@@ -462,9 +462,14 @@ fn auto_audio(
     }
     #[cfg(feature = "sdl2")]
     {
-        if let Ok(a) = crate::drivers::sdl2_audio::SdlAudioEngine::new(sr, ch) {
+        if let Ok(a) = crate::drivers::sdl2_audio::SdlAudioEngine::new(sr, ch, policy) {
             return Ok(Some(Box::new(a)));
         }
+    }
+    if policy != DownmixPolicy::Auto {
+        return Err(oxideav_core::Error::other(format!(
+            "no audio output can satisfy the selected downmix policy for {ch} channels"
+        )));
     }
     Ok(None)
 }
@@ -857,27 +862,26 @@ fn derive_driver_params(
     streams: &[oxideav_core::StreamInfo],
     want_video: bool,
 ) -> (u32, u16, Option<(u32, u32)>) {
-    let mut sr = 48_000u32;
-    let mut ch = 2u16;
-    let mut video_dims: Option<(u32, u32)> = None;
-    for s in streams {
-        match s.params.media_type {
-            oxideav_core::MediaType::Audio => {
-                sr = s.params.sample_rate.unwrap_or(48_000);
-                ch = s.params.channels.unwrap_or(2);
-            }
-            oxideav_core::MediaType::Video => {
-                if let (Some(w), Some(h)) = (s.params.width, s.params.height) {
-                    // The window is for the upright picture.
-                    video_dims = Some(s.params.display_size().unwrap_or((w, h)));
-                }
-            }
-            _ => {}
-        }
-    }
-    if !want_video {
-        video_dims = None;
-    }
+    // PlayerEngine selects the first stream of each media type.
+    let audio = streams
+        .iter()
+        .find(|s| s.params.media_type == oxideav_core::MediaType::Audio);
+    let sr = audio.and_then(|s| s.params.sample_rate).unwrap_or(48_000);
+    let ch = audio
+        .and_then(|s| s.params.resolved_channels())
+        .unwrap_or(2);
+    let video_dims = if want_video {
+        streams
+            .iter()
+            .find(|s| s.params.media_type == oxideav_core::MediaType::Video)
+            .and_then(|s| {
+                s.params
+                    .display_size()
+                    .or_else(|| s.params.width.zip(s.params.height))
+            })
+    } else {
+        None
+    };
     (sr, ch, video_dims)
 }
 
@@ -1345,6 +1349,25 @@ mod cli_tests {
             start_time: None,
             params,
         }
+    }
+
+    #[test]
+    fn output_matches_the_first_selected_tracks_and_resolves_layout_only_audio() {
+        use oxideav_core::MediaType::{Audio, Video};
+        let mut surround = stream(0, Audio, "ac3");
+        surround.params.channel_layout = Some(oxideav_core::ChannelLayout::Surround51);
+        surround.params.sample_rate = Some(44100);
+        let mut picture = stream(1, Video, "h264");
+        picture.params.width = Some(320);
+        picture.params.height = Some(240);
+        let mut stereo = stream(2, Audio, "aac");
+        stereo.params.channels = Some(2);
+        let streams = [surround, picture, stereo, stream(3, Video, "vp9")];
+        assert_eq!(
+            derive_driver_params(&streams, true),
+            (44100, 6, Some((320, 240)))
+        );
+        assert_eq!(derive_driver_params(&streams, false), (44100, 6, None));
     }
 
     fn registry_with(decoders: &[&str]) -> oxideav_core::CodecRegistry {
