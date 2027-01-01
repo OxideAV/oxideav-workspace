@@ -64,19 +64,38 @@ class CoverageTest(unittest.TestCase):
                 ])
                 self.assertEqual(Path(env["LLVM_PROFILE_FILE"]).parent, self.package)
 
+    def test_files_are_relative_and_sorted_by_missing_lines(self):
+        def entry(name, count, covered):
+            return {
+                "filename": str(self.package / "src" / name),
+                "summary": {"lines": {"count": count, "covered": covered}},
+            }
+
+        rows = coverage.file_counts(self.package, [
+            entry("lib.rs", 20, 15), entry("generated.rs", 0, 0),
+            entry("a.rs", 10, 5), entry("audio/mix.rs", 50, 12),
+        ])
+        self.assertEqual(rows, [
+            ("src/audio/mix.rs", 50, 12), ("src/a.rs", 10, 5), ("src/lib.rs", 20, 15),
+        ])
+
     @patch("check_coverage.measure")
     def test_failures_are_visible_and_never_counted(self, measure):
         broken = self.package.parent / "oxideav-broken"
         broken.mkdir()
         (broken / "Cargo.toml").touch()
-        measure.side_effect = [ValueError("failed tests"), (13, 30, 25)]
+        measure.side_effect = [ValueError("failed tests"), (13, 30, 25, [("src/lib.rs", 30, 25)])]
         args = SimpleNamespace(
             packages=["../crates", "oxideav-broken", self.package.name, self.package.name],
-            target_dir=self.root, lib=False, offline=True,
+            target_dir=self.root, lib=False, offline=True, html=None,
         )
-        out, err = io.StringIO(), io.StringIO()
+        out, err, files = io.StringIO(), io.StringIO(), io.StringIO()
         with patch.object(coverage, "ROOT", self.root), redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(coverage.run(args, ()), 1)
+            self.assertEqual(coverage.run(args, (), files), 1)
+        self.assertEqual(files.getvalue().splitlines(), [
+            "package,file,lines,covered,missed,line_percent",
+            "oxideav-sample,src/lib.rs,30,25,5,83.33",
+        ])
         self.assertEqual(measure.call_count, 2)
         self.assertIn("Unknown workspace package", err.getvalue())
         self.assertIn("failed tests", err.getvalue())

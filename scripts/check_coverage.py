@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Measure Rust source coverage for selected workspace packages.
 
-Run, for example,
     python3 scripts/check_coverage.py oxideav-g711 oxideplay > coverage.csv
+    python3 scripts/check_coverage.py --files files.csv --html target/html oxideplay
+
+Open target/html/oxideplay/index.html to inspect uncovered lines. The
+optional file CSV lists the largest gaps first within each package.
 
 Install the active toolchain's LLVM tools with `rustup component add
 llvm-tools-preview`. Instrumented builds use target/coverage by default.
@@ -14,6 +17,7 @@ does not contribute a row to the CSV.
 """
 
 import argparse
+from contextlib import nullcontext
 import csv
 import json
 import os
@@ -82,7 +86,21 @@ def instrumented_environment(target, profiles):
     return env
 
 
-def measure(package, target, tools, lib_only, offline):
+def file_counts(package, files):
+    """Keep paths portable and put the largest gaps first."""
+    rows = []
+    for entry in files:
+        path = Path(entry["filename"])
+        if not path.is_absolute():
+            path = ROOT / path
+        relative = path.resolve().relative_to(package / "src")
+        lines = entry["summary"]["lines"]
+        if lines["count"]:
+            rows.append(("src/" + relative.as_posix(), lines["count"], lines["covered"]))
+    return sorted(rows, key=lambda row: (row[2] - row[1], row[0]))
+
+
+def measure(package, target, tools, lib_only, offline, html):
     profdata, cov = tools
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as scratch:
@@ -110,19 +128,34 @@ def measure(package, target, tools, lib_only, offline):
             raise ValueError("No LLVM profiles generated")
         merged = profiles / "merged.profdata"
         subprocess.run([profdata, "merge", "-sparse", "-o", merged, *raw], check=True)
-        report = subprocess.check_output([
-            cov, "export", "-summary-only", "-instr-profile", merged,
-            objects[0], *[f"-object={exe}" for exe in objects[1:]], package / "src",
-        ], cwd=ROOT)
-        lines = json.loads(report)["data"][0]["totals"]["lines"]
+        inputs = [
+            "-instr-profile", merged, objects[0],
+            *[f"-object={exe}" for exe in objects[1:]], package / "src",
+        ]
+        report = subprocess.check_output([cov, "export", "-summary-only", *inputs], cwd=ROOT)
+        data = json.loads(report)["data"][0]
+        lines = data["totals"]["lines"]
         if not lines["count"]:
             raise ValueError("No instrumented lines in src/")
-        return passed, lines["count"], lines["covered"]
+        if html:
+            subprocess.run([
+                cov, "show", "-format=html", f"-output-dir={html.resolve() / package.name}",
+                "-show-line-counts-or-regions", *inputs,
+            ], cwd=ROOT, check=True)
+        return passed, lines["count"], lines["covered"], file_counts(package, data["files"])
 
 
-def run(args, tools):
+def counts(count, covered):
+    return [count, covered, count - covered, f"{100*covered/count:.2f}"]
+
+
+def run(args, tools, files=None):
+    fields = ["lines", "covered", "missed", "line_percent"]
+    if files is not None:
+        details = csv.writer(files, lineterminator="\n")
+        details.writerow(["package", "file", *fields])
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["package", "passed", "lines", "covered", "missed", "line_percent"])
+    writer.writerow(["package", "passed", *fields])
     failed = False
     for name in dict.fromkeys(args.packages):
         package = ROOT / "crates" / name
@@ -132,14 +165,18 @@ def run(args, tools):
             continue
         print(f"Measuring {name}", file=sys.stderr)
         try:
-            passed, count, covered = measure(
-                package, args.target_dir.resolve(), tools, args.lib, args.offline,
+            passed, count, covered, rows = measure(
+                package, args.target_dir.resolve(), tools, args.lib, args.offline, args.html,
             )
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             print(f"{name}: {error}", file=sys.stderr)
             failed = True
             continue
-        writer.writerow([name, passed, count, covered, count - covered, f"{100*covered/count:.2f}"])
+        if files is not None:
+            for path, total, hits in rows:
+                details.writerow([name, path, *counts(total, hits)])
+            files.flush()
+        writer.writerow([name, passed, *counts(count, covered)])
         sys.stdout.flush()
     return int(failed)
 
@@ -150,12 +187,15 @@ def main():
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target/coverage")
     parser.add_argument("--lib", action="store_true", help="only run library unit tests")
     parser.add_argument("--offline", action="store_true", help="pass --offline to cargo test")
+    parser.add_argument("--files", type=Path, help="write per-source coverage to this CSV file")
+    parser.add_argument("--html", type=Path, help="write annotated HTML under DIR/<package>", metavar="DIR")
     args = parser.parse_args()
     try:
         tools = llvm_tools()
+        with args.files.open("w", newline="", encoding="utf-8") if args.files else nullcontext() as files:
+            return run(args, tools, files)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
-    return run(args, tools)
 
 
 if __name__ == "__main__":
