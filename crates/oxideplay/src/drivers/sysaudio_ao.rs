@@ -9,7 +9,7 @@
 //! that the engine reports as the master clock.
 //!
 //! Driver selection: by default we pick `probe()`'s top choice (e.g.
-//! PipeWire → PulseAudio → ALSA → OSS on Linux). The [`Self::with_driver`]
+//! PipeWire → PulseAudio → ALSA → OSS on Linux). The [`Self::open_output`]
 //! constructor lets the CLI force `pulse`, `alsa`, `wasapi`, etc.
 //! directly.
 //!
@@ -36,6 +36,7 @@ use ringbuf::{
     traits::{Consumer, Observer, Producer, Split},
 };
 
+use crate::audio_output::AudioOutput;
 use crate::drivers::audio_convert::resample_linear;
 use crate::drivers::audio_routing::{
     DownmixPolicy, HeadphoneStatus, Routing, apply_routing, decide_routing,
@@ -158,62 +159,31 @@ impl<C: Consumer<Item = f32>> RingReader<C> {
 }
 
 impl SysAudioEngine {
-    /// Open on `probe()`'s top pick with the default downmix policy
-    /// (`Auto`). See [`Self::new_with_policy`] when the caller has a
-    /// CLI-supplied policy override.
-    #[allow(dead_code)] // public-API affordance; main.rs uses new_with_policy.
-    pub fn new(sample_rate: u32, channels: u16) -> Result<Self> {
-        let driver = sysaudio::default_driver()
-            .ok_or_else(|| Error::other("sysaudio: no audio backend is available"))?;
-        Self::open_with_fallback(driver, sample_rate, channels, DownmixPolicy::Auto)
-    }
-
-    /// Open using a specific sysaudio driver name (`"pulse"`,
-    /// `"alsa"`, `"wasapi"`, …) with the default downmix policy. See
-    /// [`Self::with_driver_and_policy`] for the CLI-driven variant.
-    #[allow(dead_code)] // see new() — kept for symmetry with the policy-aware variant.
-    pub fn with_driver(name: &str, sample_rate: u32, channels: u16) -> Result<Self> {
-        let driver = sysaudio::driver_by_name(name).ok_or_else(|| {
-            Error::other(format!(
-                "sysaudio: no backend named '{name}' — try one of: {}",
-                sysaudio::drivers()
-                    .iter()
-                    .map(|d| d.name())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))
-        })?;
-        Self::open_with_fallback(driver, sample_rate, channels, DownmixPolicy::Auto)
-    }
-
-    /// Construct the engine, plumbing through a user-chosen downmix
-    /// policy. Used by the CLI when `--downmix` / `--no-downmix` is
-    /// passed.
     pub fn new_with_policy(sample_rate: u32, channels: u16, policy: DownmixPolicy) -> Result<Self> {
-        let driver = sysaudio::default_driver()
-            .ok_or_else(|| Error::other("sysaudio: no audio backend is available"))?;
-        Self::open_with_fallback(driver, sample_rate, channels, policy)
+        Self::open_output(
+            AudioOutput::new("sysaudio", None, None)?,
+            sample_rate,
+            channels,
+            policy,
+        )
     }
 
-    /// Like [`Self::with_driver`] but accepting an explicit downmix
-    /// policy.
-    pub fn with_driver_and_policy(
-        name: &str,
+    pub fn open_output(
+        output: AudioOutput<'_>,
         sample_rate: u32,
         channels: u16,
         policy: DownmixPolicy,
     ) -> Result<Self> {
-        let driver = sysaudio::driver_by_name(name).ok_or_else(|| {
-            Error::other(format!(
-                "sysaudio: no backend named '{name}' — try one of: {}",
-                sysaudio::drivers()
-                    .iter()
-                    .map(|d| d.name())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))
-        })?;
-        Self::open_with_fallback(driver, sample_rate, channels, policy)
+        let driver = match output.driver {
+            "sysaudio" => sysaudio::default_driver()
+                .ok_or_else(|| Error::other("sysaudio: no audio backend is available"))?,
+            name => sysaudio::driver_by_name(name).ok_or_else(|| {
+                Error::other(format!(
+                    "sysaudio: no backend named '{name}' (see --ao help)"
+                ))
+            })?,
+        };
+        Self::open_with_fallback(driver, output, sample_rate, channels, policy)
     }
 
     /// Try to open the driver at the requested channel count. If that
@@ -223,6 +193,7 @@ impl SysAudioEngine {
     /// `Forbid` is in effect).
     fn open_with_fallback(
         driver: Driver,
+        output: AudioOutput<'_>,
         sample_rate: u32,
         channels: u16,
         policy: DownmixPolicy,
@@ -233,7 +204,7 @@ impl SysAudioEngine {
         // backend's own clamp silently — but lift the legacy `clamp(1, 2)`.
         let want = channels.clamp(1, 8);
 
-        let first_attempt = Self::open_inner(driver, sample_rate, want);
+        let first_attempt = Self::open_inner(driver, output, sample_rate, want);
         match first_attempt {
             Ok(mut eng) => {
                 eng.downmix_policy = policy;
@@ -247,7 +218,7 @@ impl SysAudioEngine {
                      falling back to stereo with downmix",
                     driver.name()
                 );
-                let mut eng = Self::open_inner(driver, sample_rate, 2)?;
+                let mut eng = Self::open_inner(driver, output, sample_rate, 2)?;
                 eng.fallback_to_stereo = true;
                 eng.downmix_policy = policy;
                 Ok(eng)
@@ -264,8 +235,17 @@ impl SysAudioEngine {
         }
     }
 
-    fn open_inner(driver: Driver, sample_rate: u32, channels: u16) -> Result<Self> {
-        let req = StreamRequest::new(sample_rate, channels);
+    fn open_inner(
+        driver: Driver,
+        output: AudioOutput<'_>,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Result<Self> {
+        let mut req =
+            StreamRequest::new(sample_rate, channels).with_buffer_frames(output.buffer_frames);
+        if let Some(device) = output.device {
+            req = req.with_device(device);
+        }
 
         // Size the ring for ~4 s worst-case at 192 kHz.
         let capacity = ((sample_rate.max(48_000) as usize) * channels as usize * 4).max(8192);

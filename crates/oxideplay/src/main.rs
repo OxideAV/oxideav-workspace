@@ -13,7 +13,9 @@
 //!   driver name (`pulse`, `alsa`, `pipewire`, `oss`, `wasapi`,
 //!   `asio`, `coreaudio`)
 
+mod audio_output;
 mod audio_sync;
+use audio_output::AudioOutput;
 mod driver;
 mod drivers;
 mod engine;
@@ -80,7 +82,7 @@ struct Cli {
     /// presentation it describes; a live one has no duration and
     /// starts near its end. Not required when `--job` or `--inline`
     /// is given.
-    #[arg(required_unless_present_any = ["job", "inline"])]
+    #[arg(required_unless_present_any = ["job", "inline", "list_audio_devices"])]
     input: Option<String>,
 
     /// Run a JSON-described job. The job must declare exactly one
@@ -129,6 +131,21 @@ struct Cli {
     /// disables audio entirely. Pass `help` to list compiled drivers.
     #[arg(long, default_value = "auto")]
     ao: String,
+
+    /// List native audio endpoints without an input file. A star marks
+    /// each driver’s default. Use --ao NAME to limit the list to one driver.
+    #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="text",
+        value_parser=["text","json"], conflicts_with_all=["input","job","inline","audio_device","audio_buffer_frames"])]
+    list_audio_devices: Option<String>,
+
+    /// Play through an exact native endpoint from --list-audio-devices.
+    /// The prefix selects the driver, e.g. --audio-device alsa:default.
+    #[arg(long, value_name = "DRIVER:ID")]
+    audio_device: Option<String>,
+
+    /// Request a native output buffer size in sample frames.
+    #[arg(long, value_name="N", value_parser=clap::value_parser!(u32).range(1..=1_048_576))]
+    audio_buffer_frames: Option<u32>,
 
     /// Force a specific surround-to-stereo downmix. Values:
     /// `loro` (Lo/Ro per ATSC A/52, default for speakers),
@@ -290,6 +307,9 @@ fn print_ao_help() {
             .map(|d| d.name().to_string())
             .collect();
         println!();
+        println!(
+            "Use --list-audio-devices[=json] to find an endpoint for --audio-device DRIVER:ID."
+        );
         println!("sysaudio drivers (usable as --ao <name>):");
         for d in oxideav_sysaudio::drivers() {
             let status = if probed.iter().any(|n| n == d.name()) {
@@ -305,7 +325,7 @@ fn print_ao_help() {
 /// Construct the composite driver from `--vo` and `--ao` selections.
 pub(crate) fn build_driver(
     vo: &str,
-    ao: &str,
+    ao: AudioOutput<'_>,
     sr: u32,
     ch: u16,
     video_dims: Option<(u32, u32)>,
@@ -378,11 +398,12 @@ fn select_video(
 }
 
 fn select_audio(
-    name: &str,
+    output: AudioOutput<'_>,
     sr: u32,
     ch: u16,
     policy: DownmixPolicy,
 ) -> oxideav_core::Result<Option<Box<dyn AudioEngine>>> {
+    let name = output.driver;
     if is_null_sink(name) {
         return Ok(None);
     }
@@ -393,19 +414,13 @@ fn select_audio(
     }
     match name {
         "auto" => auto_audio(sr, ch, policy),
-        #[cfg(feature = "sysaudio")]
-        "sysaudio" => Ok(Some(Box::new(
-            crate::drivers::sysaudio_ao::SysAudioEngine::new_with_policy(sr, ch, policy)?,
-        ))),
         #[cfg(feature = "sdl2")]
         "sdl2" => Ok(Some(Box::new(
             crate::drivers::sdl2_audio::SdlAudioEngine::new(sr, ch)?,
         ))),
         #[cfg(feature = "sysaudio")]
-        other => Ok(Some(Box::new(
-            crate::drivers::sysaudio_ao::SysAudioEngine::with_driver_and_policy(
-                other, sr, ch, policy,
-            )?,
+        _ => Ok(Some(Box::new(
+            crate::drivers::sysaudio_ao::SysAudioEngine::open_output(output, sr, ch, policy)?,
         ))),
         #[cfg(not(feature = "sysaudio"))]
         other => Err(oxideav_core::Error::invalid(format!(
@@ -474,6 +489,14 @@ fn audio_driver_list() -> &'static str {
 }
 
 fn run(cli: Cli) -> oxideav_core::Result<()> {
+    if let Some(mode) = cli.list_audio_devices.as_deref() {
+        return audio_output::list(&cli.ao, mode == "json");
+    }
+    let audio_output = AudioOutput::new(
+        &cli.ao,
+        cli.audio_device.as_deref(),
+        cli.audio_buffer_frames,
+    )?;
     // 3D models (any extension the mesh3d registry claims) open the
     // interactive viewer instead of the media pipeline.
     if cli.job.is_none()
@@ -613,7 +636,11 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         } else {
             "null"
         },
-        if want_audio { &cli.ao } else { "null" },
+        if want_audio {
+            audio_output
+        } else {
+            AudioOutput::new("null", None, None)?
+        },
         sr,
         ch,
         video_dims,
