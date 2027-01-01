@@ -39,8 +39,11 @@ pub struct OverlayState {
     pub muted: bool,
     pub video_size: Option<(u32, u32)>,
     pub codec_name: Option<String>,
-    /// True when the source has reported it can't seek (sticky after
-    /// the first failure). The overlay greys out the seek bar.
+    #[cfg(oxideplay_egui)]
+    pub subtitle: Option<std::sync::Arc<str>>,
+    #[cfg(oxideplay_egui)]
+    pub captions_enabled: Option<bool>,
+    /// The overlay disables the seek bar after a failed seek.
     pub seekable: bool,
 }
 
@@ -76,6 +79,8 @@ pub enum PlayerEvent {
     SetVolume(f32),
     /// Toggle muted state (overlay's speaker icon).
     ToggleMute,
+    #[cfg(oxideplay_egui)]
+    ToggleSubtitles,
 }
 
 /// Direction for relative seeks.

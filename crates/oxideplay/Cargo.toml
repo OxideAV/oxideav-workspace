@@ -37,6 +37,7 @@ winit = [
     "dep:pollster",
     "dep:objc2",
     "dep:objc2-metal",
+    "dep:oxideav-subtitle",
     "dep:egui",
     "dep:egui-wgpu",
     "dep:egui-winit",
@@ -97,6 +98,7 @@ ringbuf = { version = "0.4", optional = true }
 [target.'cfg(not(target_os = "fullrust"))'.dependencies]
 # One plain GET per playlist, key and segment of an HLS input.
 oxideav-http = { workspace = true }
+oxideav-subtitle = { workspace = true, optional = true }
 winit = { version = "0.30", optional = true }
 wgpu = { version = "29", optional = true }
 bytemuck = { version = "1", optional = true, features = ["derive"] }

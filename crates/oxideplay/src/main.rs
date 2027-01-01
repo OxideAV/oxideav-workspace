@@ -32,6 +32,8 @@ mod media_controls;
 mod playback_tests;
 #[cfg(test)]
 mod stream_params_tests;
+#[cfg(oxideplay_egui)]
+mod subtitles;
 #[cfg(test)]
 mod surface_tests;
 mod surfaces;
@@ -102,6 +104,17 @@ struct Cli {
     /// any output device.
     #[arg(long)]
     dry_run: bool,
+
+    /// Display a local SRT, WebVTT, ASS/SSA, TTML or SAMI file as
+    /// plain text. Selects the winit video output.
+    #[cfg(oxideplay_egui)]
+    #[arg(long, visible_alias = "sub-file", conflicts_with = "no_video")]
+    subtitles: Option<std::path::PathBuf>,
+
+    /// Shift subtitles in milliseconds. Negative values show them earlier.
+    #[cfg(oxideplay_egui)]
+    #[arg(long, requires = "subtitles", allow_negative_numbers = true)]
+    subtitle_delay: Option<i64>,
 
     /// Start muted.
     #[arg(long)]
@@ -502,12 +515,31 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         cli.audio_device.as_deref(),
         cli.audio_buffer_frames,
     )?;
+    let vo = cli.vo.as_str();
+    #[cfg(oxideplay_egui)]
+    let (vo, subtitles) = if let Some(path) = cli.subtitles.as_deref() {
+        if !matches!(vo, "auto" | "winit") {
+            return Err(oxideav_core::Error::invalid(
+                "--subtitles requires --vo winit or auto",
+            ));
+        }
+        let track = subtitles::Subtitles::load(path, cli.subtitle_delay.unwrap_or_default())?;
+        ("winit", Some(track))
+    } else {
+        (vo, None)
+    };
     // 3D models (any extension the mesh3d registry claims) open the
     // interactive viewer instead of the media pipeline.
     if cli.job.is_none()
         && cli.inline.is_none()
         && let Some(input) = cli.input.as_deref().filter(|i| viewer::is_model_input(i))
     {
+        #[cfg(oxideplay_egui)]
+        if subtitles.is_some() {
+            return Err(oxideav_core::Error::invalid(
+                "--subtitles requires a video input",
+            ));
+        }
         if cli.dry_run {
             let scene = viewer::load_scene(input)?;
             println!(
@@ -555,7 +587,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     // codec errors). User-supplied jobs (`--job` / `--inline`)
     // already declare their own tracks; we only filter the
     // auto-synthesised case.
-    let mut want_video = !cli.no_video && !is_null_sink(&cli.vo);
+    let mut want_video = !cli.no_video && !is_null_sink(vo);
     let mut want_audio = !is_null_sink(&cli.ao);
 
     let mut probed = None;
@@ -607,8 +639,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     let (tx, rx) = mpsc::sync_channel::<EngineMsg>(FRAME_CAP);
     // The decoders are built before the window is: what the sink asks
     // them for goes by the video output named on the command line.
-    let asked_surfaces =
-        surfaces::requested(cli.surfaces, if want_video { &cli.vo } else { "null" });
+    let asked_surfaces = surfaces::requested(cli.surfaces, if want_video { vo } else { "null" });
     let surface_gate = surfaces::Gate::new(surfaces::CHANNEL_SURFACES);
     let sink =
         Box::new(ChannelSink::new(tx).with_surfaces(asked_surfaces.clone(), surface_gate.clone()));
@@ -635,12 +666,14 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
 
     let downmix_policy = resolve_downmix_policy(cli.downmix.as_deref(), cli.no_downmix)?;
 
+    #[cfg(oxideplay_egui)]
+    if subtitles.is_some() && video_dims.is_none() {
+        return Err(oxideav_core::Error::invalid(
+            "--subtitles requires a video stream",
+        ));
+    }
     let driver = build_driver(
-        if want_audio || want_video {
-            &cli.vo
-        } else {
-            "null"
-        },
+        if want_audio || want_video { vo } else { "null" },
         if want_audio {
             audio_output
         } else {
@@ -656,7 +689,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     print_status_block(&streams, driver.engine_info());
     // Only where there is something to say: a video output that could
     // be handed the decoders' buffers on this system.
-    if want_video && !surfaces::requested(surfaces::Surfaces::Auto, &cli.vo).is_empty() {
+    if want_video && !surfaces::requested(surfaces::Surfaces::Auto, vo).is_empty() {
         eprintln!(
             "  surfaces: {}",
             surfaces::describe(cli.surfaces, &asked_surfaces, &driver.accepted_surfaces())
@@ -704,6 +737,10 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     );
     if !asked_surfaces.is_empty() {
         engine = engine.with_surface_gate(surface_gate);
+    }
+    #[cfg(oxideplay_egui)]
+    if let Some(subtitles) = subtitles {
+        engine.set_subtitles(subtitles);
     }
     if cli.mute {
         engine.set_muted(true);
@@ -1250,6 +1287,34 @@ mod cli_tests {
         streams[0].duration = None;
         streams[2].duration = streams[2].duration.map(|d| 2 * d);
         assert_eq!(derive_duration(&streams), Some(Duration::from_secs(2)));
+    }
+
+    #[cfg(oxideplay_egui)]
+    #[test]
+    fn subtitle_options_require_a_file_and_video() {
+        let c = Cli::try_parse_from([
+            "oxideplay",
+            "--sub-file",
+            "captions.srt",
+            "--subtitle-delay",
+            "-150",
+            "clip",
+        ])
+        .unwrap();
+        assert_eq!(c.subtitle_delay, Some(-150));
+        assert_eq!(
+            c.subtitles.as_deref(),
+            Some(std::path::Path::new("captions.srt"))
+        );
+        assert!(Cli::try_parse_from(["oxideplay", "--subtitle-delay", "400", "clip"]).is_err());
+        assert!(
+            Cli::try_parse_from(["oxideplay", "--subtitles", "x.srt", "--no-video", "clip"])
+                .is_err()
+        );
+        let invalid =
+            Cli::try_parse_from(["oxideplay", "--subtitles", "x.srt", "--vo", "hash", "clip"])
+                .unwrap();
+        assert!(run(invalid).unwrap_err().to_string().contains("--vo winit"));
     }
 
     #[test]

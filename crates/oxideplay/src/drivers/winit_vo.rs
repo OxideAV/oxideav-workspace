@@ -179,6 +179,11 @@ impl ApplicationHandler for WinitApp {
                 // chrome. Check the logical key so AZERTY/DVORAK
                 // layouts bind the letter F rather than the physical
                 // position of "f" on a US keyboard.
+                #[cfg(oxideplay_egui)]
+                if is_logical_char(&key, 'c') {
+                    self.pending.push(PlayerEvent::ToggleSubtitles);
+                    return;
+                }
                 if is_logical_char(&key, 'f') {
                     if let Some(w) = self.window.as_ref() {
                         let next = if w.fullscreen().is_some() {
@@ -376,13 +381,14 @@ impl VideoEngine for WinitVideoEngine {
         {
             let paused = !state.playing;
             if let Some(v) = self.app.video.as_mut() {
-                v.set_overlay_state(state);
+                // Cue boundaries can fall between two frames of a slide show.
+                let subtitle_changed = v.set_overlay_state(state);
                 // When paused, the engine doesn't call present_video,
                 // so the overlay would never repaint and the user
                 // couldn't interact with controls. Redraw the last
                 // picture with the overlay here every tick so the
                 // controls stay live.
-                if paused {
+                if paused || subtitle_changed {
                     let _ = v.redraw();
                 }
             }

@@ -264,10 +264,8 @@ impl VideoRenderer {
 
     /// Push the latest player snapshot to the overlay UI.
     #[cfg(oxideplay_egui)]
-    pub fn set_overlay_state(&mut self, state: crate::driver::OverlayState) {
-        if let Some(o) = self.overlay.as_mut() {
-            o.set_state(state);
-        }
+    pub fn set_overlay_state(&mut self, state: crate::driver::OverlayState) -> bool {
+        self.overlay.as_mut().is_some_and(|o| o.set_state(state))
     }
 
     /// Forward a winit event to the overlay UI. Returns `true` when

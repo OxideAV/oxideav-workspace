@@ -159,6 +159,8 @@ pub struct PlayerEngine {
     driver_surfaces: Vec<SurfaceKind>,
     /// The engine's end of the bound on surfaces in `frames_rx`.
     surface_gate: Option<GateKeeper>,
+    #[cfg(oxideplay_egui)]
+    subtitles: Option<crate::subtitles::Subtitles>,
     /// How the pictures get to the screen, once one has arrived.
     video_path: Option<VideoPath>,
     /// The driver read the last surface it was shown back into memory.
@@ -314,6 +316,8 @@ impl PlayerEngine {
             pending_video_params: None,
             driver_surfaces,
             surface_gate: None,
+            #[cfg(oxideplay_egui)]
+            subtitles: None,
             video_path: None,
             driver_copies: false,
             clock_origin: Duration::ZERO,
@@ -360,6 +364,11 @@ impl PlayerEngine {
     pub fn with_surface_gate(mut self, gate: std::sync::Arc<Gate>) -> Self {
         self.surface_gate = Some(GateKeeper(gate));
         self
+    }
+
+    #[cfg(oxideplay_egui)]
+    pub fn set_subtitles(&mut self, subtitles: crate::subtitles::Subtitles) {
+        self.subtitles = Some(subtitles);
     }
 
     pub fn set_muted(&mut self, muted: bool) {
@@ -1465,6 +1474,12 @@ impl PlayerEngine {
                     self.driver.set_volume(self.volume);
                 }
             }
+            #[cfg(oxideplay_egui)]
+            PlayerEvent::ToggleSubtitles => {
+                if let Some(subtitles) = self.subtitles.as_mut() {
+                    subtitles.toggle();
+                }
+            }
             PlayerEvent::ToggleMute => {
                 self.muted = !self.muted;
                 if self.muted {
@@ -1479,7 +1494,7 @@ impl PlayerEngine {
 
     /// Build a fresh `OverlayState` snapshot from current engine state.
     /// Called every tick before pushing it to the driver.
-    fn overlay_state(&self) -> OverlayState {
+    fn overlay_state(&mut self) -> OverlayState {
         let video_size =
             self.video_stream
                 .as_ref()
@@ -1496,9 +1511,14 @@ impl PlayerEngine {
                     .as_ref()
                     .map(|s| s.params.codec_id.to_string())
             });
+        let position = self.time_shown();
         OverlayState {
             playing: !self.paused,
-            position: self.time_shown(),
+            position,
+            #[cfg(oxideplay_egui)]
+            subtitle: self.subtitles.as_mut().and_then(|s| s.at(position)),
+            #[cfg(oxideplay_egui)]
+            captions_enabled: self.subtitles.as_ref().map(|s| s.enabled()),
             duration: self.duration,
             volume: self.volume,
             muted: self.muted,

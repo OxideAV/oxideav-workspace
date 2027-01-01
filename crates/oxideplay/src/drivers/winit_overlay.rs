@@ -157,13 +157,16 @@ impl OverlayUi {
     /// (codec or video size differs), the overlay resets the
     /// "initial show" timer so the new context is announced for a
     /// few seconds.
-    pub fn set_state(&mut self, state: OverlayState) {
+    pub fn set_state(&mut self, state: OverlayState) -> bool {
+        let changed = self.state.subtitle != state.subtitle
+            || self.state.captions_enabled != state.captions_enabled;
         let codec_changed = self.state.codec_name != state.codec_name;
         let size_changed = self.state.video_size != state.video_size;
         if codec_changed || size_changed {
             self.init_time = Instant::now();
         }
         self.state = state;
+        changed
     }
 
     /// Drain queued PlayerEvents for the engine to apply.
@@ -282,6 +285,32 @@ impl OverlayUi {
 
 // ─────────────────────── widget tree ────────────────────────
 
+fn paint_subtitle(ctx: &egui::Context, text: &str, controls: f32) {
+    let screen = ctx.content_rect();
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::new("oxideplay-subtitles"),
+    ));
+    let font = FontId::proportional((screen.height() * 0.048).clamp(14.0, 48.0));
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        font,
+        Color32::WHITE,
+        (screen.width() * 0.90).max(1.0),
+    );
+    job.halign = egui::Align::Center;
+    let galley = painter.layout_job(job);
+    let gap = screen.height() * 0.06 + controls * (screen.height() * 0.10).clamp(56.0, 96.0);
+    let y = (screen.bottom() - gap - galley.size().y).max(screen.top() + 4.0);
+    let origin = Pos2::new(screen.center().x, y);
+    let bounds = galley
+        .rect
+        .translate(origin.to_vec2())
+        .expand2(Vec2::new(7.0, 3.0));
+    painter.rect_filled(bounds, 4.0, Color32::from_black_alpha(185));
+    painter.galley(origin, galley, Color32::WHITE);
+}
+
 fn paint_overlay(
     ctx: &egui::Context,
     alpha: f32,
@@ -289,6 +318,11 @@ fn paint_overlay(
     show_stats: &mut bool,
     emit: &mut Vec<PlayerEvent>,
 ) {
+    // Cue visibility belongs to the media clock, independent of the
+    // mouse-driven fade. Reserve space for controls during the fade.
+    if let Some(text) = &state.subtitle {
+        paint_subtitle(ctx, text, alpha);
+    }
     if alpha <= 0.001 {
         // Fully hidden — request a repaint shortly so we re-evaluate
         // mouse activity and slide back in cleanly.
@@ -353,13 +387,15 @@ fn paint_overlay(
         let centre = screen.center();
         let r = 56.0;
         painter.circle_filled(centre, r, Color32::from_black_alpha((140.0 * alpha) as u8));
-        painter.text(
-            centre,
-            Align2::CENTER_CENTER,
-            "▶",
-            FontId::proportional(64.0),
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                centre + Vec2::new(-15.0, -24.0),
+                centre + Vec2::new(25.0, 0.0),
+                centre + Vec2::new(-15.0, 24.0),
+            ],
             Color32::from_white_alpha((230.0 * alpha) as u8),
-        );
+            Stroke::NONE,
+        ));
     }
 }
 
@@ -436,10 +472,10 @@ fn paint_bottom_bar(
         }
 
         // Play / pause toggle.
-        let play_label = if state.playing { "❚❚" } else { "▶" };
+        let play_label = if state.playing { "Pause" } else { "Play" };
         if ui
             .add(egui::Button::new(
-                egui::RichText::new(play_label).size(22.0),
+                egui::RichText::new(play_label).size(16.0),
             ))
             .on_hover_text("Play / Pause")
             .clicked()
@@ -480,11 +516,20 @@ fn paint_bottom_bar(
 
             // Stats toggle.
             if ui
-                .add(egui::Button::new(egui::RichText::new("ⓘ").size(18.0)))
+                .add(egui::Button::new(egui::RichText::new("Info").size(15.0)))
                 .on_hover_text("Toggle stats")
                 .clicked()
             {
                 *show_stats = !*show_stats;
+            }
+
+            if let Some(enabled) = state.captions_enabled
+                && ui
+                    .selectable_label(enabled, "CC")
+                    .on_hover_text("Toggle subtitles (C)")
+                    .clicked()
+            {
+                emit.push(PlayerEvent::ToggleSubtitles);
             }
 
             // Volume slider + mute toggle.
@@ -645,6 +690,20 @@ fn format_dur(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtitles_stay_visible_after_controls_fade() {
+        let ctx = egui::Context::default();
+        let mut state = OverlayState::default();
+        for text in [None, Some("First line\nSecond line"), None] {
+            state.subtitle = text.map(std::sync::Arc::from);
+            let frame = ctx.run_ui(Default::default(), |ui| {
+                paint_overlay(ui.ctx(), 0.0, &mut state, &mut false, &mut Vec::new());
+            });
+            let meshes = ctx.tessellate(frame.shapes, frame.pixels_per_point);
+            assert_eq!(!meshes.is_empty(), text.is_some());
+        }
+    }
 
     #[test]
     fn controls_render_with_readable_glyphs_even_without_system_fonts() {

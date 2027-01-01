@@ -114,35 +114,32 @@ Duration: 00:09:56.46
 
 ## Playback
 
-An opt-in binary crate `oxideplay` implements a reference player with
-SDL2 (audio + video) and a crossterm TUI. SDL2 is loaded **at runtime
-via `dlsym`** — `oxideplay` doesn't link against SDL2 at build
-time, so the binary builds and ships without requiring SDL2 dev
-headers. If SDL2 isn't installed on the target machine, the player
-exits cleanly with a "library not found" message instead of failing
-to start. The core `oxideav` library and every codec/container/filter
-crate stays pure Rust; the only FFI in the framework lives in the
-optional HW-engine crates (`oxideav-videotoolbox` / `-audiotoolbox` /
-`-vaapi` / `-vdpau` / `-nvidia` / `-vulkan-video`), each also
-runtime-loaded via `dlsym`.
+Choose video and audio outputs independently. Run `oxideplay --vo help`
+and `oxideplay --ao help` to see what the build includes. The desktop
+build supports winit and SDL2 video, plus system audio and SDL2 audio.
+SDL2 loads at runtime.
 
-```
+```sh
 cargo run -p oxideplay -- /path/to/file.mkv
 cargo run -p oxideplay -- https://example.com/video.mp4
+cargo run -p oxideplay -- --subtitles movie.vtt --subtitle-delay -150 movie.mp4
 ```
 
-Keybinds: `q` quit, `space` pause, `← / →` seek ±10 s, `↑ / ↓` seek
-±1 min (up = forward, down = back), `pgup / pgdn` seek ±10 min, `*`
-volume up, `/` volume down. Works from the SDL window (when a video
-stream is present) or from the TTY.
+Press `Space` to pause, `q` to quit, left or right to seek 10 seconds,
+up or down to seek one minute, and Page Up or Page Down to seek ten
+minutes. Use `*` and `/` to adjust volume.
 
-When the **winit + wgpu** video output is selected (`--vo winit`),
-`oxideplay` ships an **egui on-screen overlay UI** (auto-hide after
-~3 s of mouse idle during playback; stays visible while paused).
-Mouse-driven controls cover play/pause, draggable seek bar, time
-display, volume slider, mute, ±10 s skip, and a toggleable stats
-panel. egui (0.34) + egui-wgpu + egui-winit are pure-Rust deps gated
-behind the `winit` cargo feature, so SDL2 builds are unaffected.
+### Subtitles and window controls
+
+`--subtitles` selects winit and loads a local SRT, WebVTT, ASS/SSA,
+TTML or SAMI file. The player displays plain text with line breaks.
+It ignores styling and positioning. Glyph coverage depends on the
+bundled fonts. A positive `--subtitle-delay` in milliseconds shows
+text later. The example above shows it 150 ms earlier.
+
+Press `C` or click **CC** to hide or restore subtitles. Press `F`
+for fullscreen. Moving the mouse reveals the seek bar, volume and
+playback controls. The controls stay visible while paused.
 
 ## CLI
 
