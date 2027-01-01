@@ -2589,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-ac3"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "oxideav-core",
 ]
@@ -2849,7 +2849,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-evc"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "oxideav-core",
 ]
@@ -2864,7 +2864,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-fbx"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "compcol 0.6.11",
  "oxideav-core",
@@ -3005,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-h266"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "oxideav-core",
  "oxideav-pixfmt",
@@ -3347,7 +3347,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-mkv"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "oxideav-basic",
  "oxideav-core",
@@ -3394,7 +3394,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-mp4"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes 0.8.4",
  "cbc",
@@ -3665,7 +3665,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-scribe"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "intl",
  "oxideav-core",
@@ -3884,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-vaapi"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "dlsym",
  "linkme",
@@ -4008,7 +4008,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-wma"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "hex",
  "oxideav-core",
