@@ -15,6 +15,7 @@ use std::sync::Mutex;
 mod bench;
 mod hls_args;
 mod hls_input;
+mod probe;
 
 #[derive(Parser)]
 #[command(
@@ -67,7 +68,7 @@ struct Cli {
     hwaccel: bool,
 
     /// Thread budget for every decoder / encoder the command builds
-    /// (transcode, convert, run, bench). `0` (the default) = auto: one
+    /// (probe --decode, transcode, convert, run, bench). `0` (the default) = auto: one
     /// worker per logical CPU (for `run`, the job's `threads` key wins
     /// over the CPU count). `1` = serial. Output is identical at every
     /// budget; codecs without internal parallelism ignore it.
@@ -130,19 +131,7 @@ enum Command {
     /// List compiled-in codecs and containers.
     List,
     /// Probe a media URI and print stream information.
-    Probe {
-        /// Input URI: local path, file:// URL, or http(s):// URL. An HLS
-        /// playlist (`.m3u8`, on disk or over HTTP) is read as the
-        /// presentation it describes.
-        input: String,
-        /// Also decode every audio / video stream to the end and report
-        /// what the decoders actually emit: frame counts, the output
-        /// shape (size / pixel format, rate / channels / sample format)
-        /// and every mid-stream shape change, with the frame index and
-        /// pts where it takes effect.
-        #[arg(long)]
-        decode: bool,
-    },
+    Probe(probe::Args),
     /// Remux an input to a new container (no re-encoding).
     ///
     /// Only stream copy is supported for now; both sides must use the same codec.
@@ -344,13 +333,7 @@ fn main() -> ExitCode {
 
     let result = match cli.command {
         Command::List => cmd_list(&registries),
-        Command::Probe { input, decode } => cmd_probe(
-            &registries,
-            sources,
-            &input,
-            buffer_bytes,
-            decode.then_some(&codec_prefs),
-        ),
+        Command::Probe(args) => args.run(&registries, buffer_bytes, threads, &codec_prefs),
         Command::Remux {
             input,
             output,
@@ -612,301 +595,6 @@ fn cmd_list(reg: &Registries) -> oxideav::core::Result<()> {
         }
     }
     Ok(())
-}
-
-fn cmd_probe(
-    reg: &Registries,
-    sources: &SourceRegistry,
-    input: &str,
-    buffer_bytes: usize,
-    decode: Option<&oxideav::pipeline::CodecPreferences>,
-) -> oxideav::core::Result<()> {
-    let (format, file) = detect_input_format(reg, sources, input, buffer_bytes)?;
-    // For local files we report bytes from filesystem metadata; for URI
-    // sources we leave the size undetermined here (could surface from
-    // Source::len() in a follow-up).
-    let file_size = std::fs::metadata(input).map(|m| m.len()).unwrap_or(0);
-    let mut demuxer = hls_input::opening(input, || {
-        reg.containers.open_demuxer(&format, file, &reg.codecs)
-    })?;
-    println!("Input: {input}");
-    println!("Format: {}", demuxer.format_name());
-
-    // Metadata block — ffprobe-style key/value listing. Dedupe identical
-    // (key, value) pairs to absorb cases like ffmpeg's MKV writer that
-    // emits the same encoder string in both Info\WritingApp and a
-    // Tags\SimpleTag\ENCODER.
-    let raw_md = demuxer.metadata();
-    let mut md: Vec<(&String, &String)> = Vec::with_capacity(raw_md.len());
-    for (k, v) in raw_md {
-        if !md.iter().any(|(ek, ev)| *ek == k && *ev == v) {
-            md.push((k, v));
-        }
-    }
-    if !md.is_empty() {
-        println!("Metadata:");
-        let key_width = md.iter().map(|(k, _)| k.len()).max().unwrap_or(0).min(20);
-        let mut prev_key: Option<&str> = None;
-        for (k, v) in md {
-            // For repeated keys (e.g. sample_name:*), follow ffprobe's
-            // convention of showing the key once and continuation-aligned
-            // subsequent values.
-            let show_key = prev_key.map(|pk| k != pk).unwrap_or(true);
-            let key_cell = if show_key { k.as_str() } else { "" };
-            println!("    {:<kw$} : {}", key_cell, v, kw = key_width);
-            prev_key = Some(k);
-        }
-    }
-
-    let pictures = demuxer.attached_pictures();
-    if !pictures.is_empty() {
-        println!("Attached pictures:");
-        for (i, pic) in pictures.iter().enumerate() {
-            let mime = if pic.mime_type.is_empty() {
-                "unknown"
-            } else {
-                pic.mime_type.as_str()
-            };
-            let size = human_bytes(pic.data.len());
-            let desc = if pic.description.is_empty() {
-                String::new()
-            } else {
-                format!("\"{}\"", pic.description)
-            };
-            println!(
-                "  #{}  {:<10}  {:<18}  {:<10}  {}",
-                i + 1,
-                mime,
-                format!("{:?}", pic.picture_type),
-                desc,
-                size
-            );
-        }
-    }
-
-    // Container-level duration + bitrate.
-    let duration_us = demuxer.duration_micros().or_else(|| {
-        // Fall back to longest per-stream duration.
-        demuxer
-            .streams()
-            .iter()
-            .filter_map(|s| s.duration.map(|d| (s.time_base.seconds_of(d) * 1e6) as i64))
-            .max()
-    });
-    if let Some(us) = duration_us {
-        let mut parts = format!("Duration: {}", format_duration_hhmmss(us));
-        if us > 0 && file_size > 0 {
-            let bitrate_bps = (file_size as u128 * 8 * 1_000_000) / (us as u128);
-            parts += &format!(", bitrate: {} kb/s", bitrate_bps / 1000);
-        }
-        println!("{}", parts);
-    } else if file_size > 0 {
-        println!("Size: {} bytes", file_size);
-    }
-
-    // Stream details.
-    for s in demuxer.streams() {
-        let p = &s.params;
-        print!(
-            "  Stream #{} [{:?}]  codec={}  time_base={}",
-            s.index,
-            p.media_type,
-            p.codec_id,
-            s.time_base.as_rational()
-        );
-        if let (Some(ch), Some(sr)) = (p.channels, p.sample_rate) {
-            print!("  audio {}ch @ {} Hz", ch, sr);
-            if let Some(fmt) = p.sample_format {
-                print!("  [{:?}]", fmt);
-            }
-            // Uncompressed PCM-style bitrate estimate when params allow.
-            if let Some(fmt) = p.sample_format {
-                let bps = fmt.bytes_per_sample() * 8;
-                let est = (sr as u64) * (ch as u64) * (bps as u64);
-                if est > 0 {
-                    print!("  {} kb/s", est / 1000);
-                }
-            }
-        }
-        if let (Some(w), Some(h)) = (p.width, p.height) {
-            print!("  video {}x{}", w, h);
-            if let Some(pf) = p.pixel_format {
-                print!("  [{:?}]", pf);
-            }
-        }
-        if let Some(br) = p.bit_rate {
-            print!("  {} bps", br);
-        }
-        if let Some(d) = s.duration {
-            print!("  duration={} ticks ({:.3}s)", d, s.time_base.seconds_of(d));
-        }
-        println!();
-    }
-    if let Some(prefs) = decode {
-        probe_decode(reg, &mut *demuxer, prefs)?;
-    }
-    Ok(())
-}
-
-/// `probe --decode`: decode every audio / video stream to the end and
-/// print what came out — frame count, the shape of the first frame and
-/// each mid-stream change (the decoder's `Frame::StreamParams` event,
-/// or its generation counter for a decoder that emits none), where it
-/// took effect. A stream whose decoder cannot be opened or fails part
-/// way is reported, not fatal.
-fn probe_decode(
-    reg: &Registries,
-    demuxer: &mut dyn oxideav::core::Demuxer,
-    prefs: &oxideav::pipeline::CodecPreferences,
-) -> oxideav::core::Result<()> {
-    use oxideav::StreamDecoder;
-    use oxideav::core::{ExecutionContext, MediaType};
-
-    struct Probe {
-        index: u32,
-        time_base: oxideav::core::TimeBase,
-        decoder: Option<StreamDecoder>,
-        frames: u64,
-        first: Option<ShapeText>,
-        /// `(frame index, pts, new shape)`.
-        changes: Vec<(u64, Option<i64>, ShapeText)>,
-        /// A change announced by an event, placed at the next frame.
-        pending: Option<ShapeText>,
-        note: Option<String>,
-    }
-
-    impl Probe {
-        fn pull(&mut self) {
-            let Some(dec) = self.decoder.as_mut() else {
-                return;
-            };
-            loop {
-                match dec.receive_frame_or_event() {
-                    Ok(f) if f.is_stream_params() => {
-                        self.pending = Some(ShapeText::of(dec.stream_params()));
-                    }
-                    Ok(f) => {
-                        let shape = ShapeText::of(dec.stream_params());
-                        if self.first.is_none() {
-                            self.first = Some(shape);
-                        } else if self.pending.take().is_some() || dec.params_changed() {
-                            self.changes.push((self.frames, f.pts(), shape));
-                        }
-                        self.frames += 1;
-                    }
-                    Err(e) if e.is_need_more() || e.is_eof() => return,
-                    Err(e) => {
-                        self.note = Some(format!("decode error after {} frames: {e}", self.frames));
-                        self.decoder = None;
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    let mut probes: Vec<Probe> = demuxer
-        .streams()
-        .iter()
-        .filter(|s| matches!(s.params.media_type, MediaType::Audio | MediaType::Video))
-        .map(|s| {
-            let (decoder, note) =
-                match StreamDecoder::open_with(reg, &s.params, prefs, &ExecutionContext::auto()) {
-                    Ok(d) => (Some(d), None),
-                    Err(e) => (None, Some(format!("not decoded: {e}"))),
-                };
-            Probe {
-                index: s.index,
-                time_base: s.time_base,
-                decoder,
-                frames: 0,
-                first: None,
-                changes: Vec::new(),
-                pending: None,
-                note,
-            }
-        })
-        .collect();
-    loop {
-        let pkt = match demuxer.next_packet() {
-            Ok(p) => p,
-            Err(e) if e.is_eof() => break,
-            Err(e) => {
-                println!("Decode stopped: demuxer error: {e}");
-                break;
-            }
-        };
-        let Some(p) = probes.iter_mut().find(|p| p.index == pkt.stream_index) else {
-            continue;
-        };
-        if let Some(dec) = p.decoder.as_mut()
-            && let Err(e) = dec.send_packet(&pkt)
-        {
-            p.note = Some(format!("decode error after {} frames: {e}", p.frames));
-            p.decoder = None;
-        }
-        p.pull();
-    }
-    println!("Decoded:");
-    for p in &mut probes {
-        if let Some(dec) = p.decoder.as_mut()
-            && dec.flush().is_ok()
-        {
-            p.pull();
-        }
-        print!(
-            "  Stream #{}: {} frame{}",
-            p.index,
-            p.frames,
-            if p.frames == 1 { "" } else { "s" }
-        );
-        if let Some(first) = p.first {
-            print!(", {first}");
-        }
-        match p.changes.len() {
-            0 => {}
-            1 => print!(", 1 mid-stream shape change"),
-            n => print!(", {n} mid-stream shape changes"),
-        }
-        if let Some(note) = &p.note {
-            print!("  ({note})");
-        }
-        println!();
-        for (frame, pts, shape) in &p.changes {
-            match pts {
-                Some(t) => println!(
-                    "    from frame {frame} (pts {t}, {:.3}s): {shape}",
-                    p.time_base.seconds_of(*t)
-                ),
-                None => println!("    from frame {frame}: {shape}"),
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Pretty-print a byte count as `N B`, `N KB`, or `N MB`. Uses
-/// kilobyte-is-1024 rounding — this is for human display only, not
-/// anything that round-trips.
-fn human_bytes(n: usize) -> String {
-    const KB: usize = 1024;
-    const MB: usize = 1024 * 1024;
-    if n >= MB {
-        format!("{:.1} MB", (n as f64) / (MB as f64))
-    } else if n >= KB {
-        format!("{} KB", n / KB)
-    } else {
-        format!("{} B", n)
-    }
-}
-
-/// Format microseconds as `HH:MM:SS.cc` (ffprobe-compatible).
-fn format_duration_hhmmss(micros: i64) -> String {
-    let total_s = (micros as f64) / 1_000_000.0;
-    let h = (total_s / 3600.0) as u64;
-    let m = ((total_s % 3600.0) / 60.0) as u64;
-    let s = total_s - (h as f64) * 3600.0 - (m as f64) * 60.0;
-    format!("{:02}:{:02}:{:05.2}", h, m, s)
 }
 
 fn cmd_remux(
@@ -1352,58 +1040,6 @@ fn parse_codec_options(pairs: &[String]) -> oxideav::core::Result<oxideav::core:
         opts.insert(k, v.trim());
     }
     Ok(opts)
-}
-
-/// The output-describing fields of a stream, for change detection and
-/// messages (`64x48 Yuv420P`, `44100 Hz, 2 ch, S16`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ShapeText {
-    media: oxideav::core::MediaType,
-    width: Option<u32>,
-    height: Option<u32>,
-    pixel_format: Option<oxideav::core::PixelFormat>,
-    sample_rate: Option<u32>,
-    channels: Option<u16>,
-    sample_format: Option<oxideav::core::SampleFormat>,
-}
-
-impl ShapeText {
-    fn of(p: &oxideav::core::CodecParameters) -> Self {
-        Self {
-            media: p.media_type,
-            width: p.width,
-            height: p.height,
-            pixel_format: p.pixel_format,
-            sample_rate: p.sample_rate,
-            channels: p.channels,
-            sample_format: p.sample_format,
-        }
-    }
-}
-
-impl std::fmt::Display for ShapeText {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        fn opt<T: std::fmt::Debug>(v: Option<T>) -> String {
-            v.map_or_else(|| "?".to_owned(), |v| format!("{v:?}"))
-        }
-        if self.media == oxideav::core::MediaType::Audio {
-            write!(
-                f,
-                "{} Hz, {} ch, {}",
-                opt(self.sample_rate),
-                opt(self.channels),
-                opt(self.sample_format)
-            )
-        } else {
-            write!(
-                f,
-                "{}x{} {}",
-                opt(self.width),
-                opt(self.height),
-                opt(self.pixel_format)
-            )
-        }
-    }
 }
 
 /// Detect an input file's container format by reading a probe buffer

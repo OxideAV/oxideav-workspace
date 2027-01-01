@@ -322,3 +322,22 @@ fn convert_subtitles_and_copy_mapped_cues() {
         );
     }
 }
+
+#[test]
+fn probe_json_counts_hls_media_without_using_playlist_size() {
+    let path = local("fmp4/master.m3u8");
+    let r = oxideav(&["probe", "--json", "--count-packets", &path]);
+    assert!(r.ok, "{}", r.stderr);
+    let doc: serde_json::Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(doc["format"], "hls");
+    assert_eq!(doc["duration_us"], 4_000_000);
+    for key in ["size_bytes", "bit_rate", "demux_error"] {
+        assert_eq!(doc.get(key), Some(&serde_json::Value::Null));
+    }
+    let streams = doc["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 2);
+    for s in streams {
+        assert!(s["packets"]["count"].as_u64().unwrap() > 0);
+        assert!(s["packets"]["size_bytes"].as_u64().unwrap() > 0);
+    }
+}

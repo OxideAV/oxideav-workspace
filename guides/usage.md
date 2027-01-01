@@ -150,6 +150,8 @@ HTTP(S) URLs.
 ```
 $ oxideav list                           # print registered codecs + containers
 $ oxideav probe song.flac
+$ oxideav probe --json --count-packets movie.mkv
+$ oxideav probe --json --decode --threads 2 movie.mp4
 $ oxideav transcode song.flac song.wav
 $ oxideav remux input.ogg output.mkv
 $ oxideav probe https://example.com/video.mp4
@@ -184,6 +186,23 @@ $ oxideav convert scene.gltf scene.glb                  # JSON glTF → binary .
 $ oxideav bench h264 --duration 3
 $ oxideav bench --all --width 1280 --height 720 --side encode
 ```
+
+### Inspect a file or playlist
+
+`probe --json` prints one document with the format, ordered metadata,
+attached picture descriptions and streams. Unknown values are `null`.
+The container duration is in microseconds. Each stream has a rational
+`time_base` in seconds per tick for its timestamps and duration.
+
+- `--count-packets` reads to the end and reports packet count, flagged
+  keyframes and payload bytes per stream. It can run without a decoder.
+- `--decode` reports the decoded frame count, first output format and
+  format changes for each audio and video stream. A change includes
+  the zero-based frame index, PTS in ticks when known and new shape.
+- Combining both flags scans once. Check `demux_error` and each
+  `streams[].decoded.error` before treating counts as complete.
+
+### Diagnostics
 
 Two global flags help diagnose startup or codec issues:
 

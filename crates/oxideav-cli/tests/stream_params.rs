@@ -213,3 +213,85 @@ fn an_encoder_that_cannot_follow_fails_with_both_shapes() {
         );
     }
 }
+
+fn json_probe(args: &[&str]) -> serde_json::Value {
+    let result = oxideav(args);
+    assert!(result.ok, "{}", result.stderr);
+    serde_json::from_str(&result.stdout).unwrap_or_else(|e| panic!("{e}\n{}", result.stdout))
+}
+
+#[test]
+fn probe_json_header_and_packet_scan_are_independent_of_decode() {
+    let path = spliced("h264_resize_64x48_96x64.h264");
+    let doc = json_probe(&["probe", "--json", &path]);
+    assert_eq!(doc["input"], path);
+    assert_eq!(doc["format"], "h264");
+    assert_eq!(doc["duration_us"], 1_200_000);
+    assert_eq!(doc["size_bytes"], std::fs::metadata(&path).unwrap().len());
+    let stream = &doc["streams"][0];
+    assert_eq!(stream["media_type"], "video");
+    assert_eq!(stream["width"], 64);
+    assert_eq!(stream["height"], 48);
+    assert_eq!(stream["time_base"], serde_json::json!({"num":1,"den":10}));
+    for key in ["packets", "decoded"] {
+        assert!(stream.get(key).is_none());
+    }
+    assert!(doc.get("demux_error").is_none());
+
+    let scan = json_probe(&["probe", "--json", "--count-packets", &path]);
+    let stream = &scan["streams"][0];
+    assert!(stream.get("decoded").is_none());
+    assert_eq!(stream["packets"]["count"], 12);
+    assert_eq!(stream["packets"]["keyframes"], 2);
+    assert!(stream["packets"]["size_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(scan.get("demux_error"), Some(&serde_json::Value::Null));
+
+    let text = oxideav(&["probe", "--count-packets", &path]);
+    assert!(
+        text.ok
+            && text
+                .stdout
+                .contains("Stream #0: 12 packets, 2 flagged keyframes")
+    );
+    assert!(!text.stdout.contains("Decoded:"));
+}
+
+#[test]
+fn probe_json_combined_scan_preserves_time_units_and_frame_indices() {
+    let path = spliced("mp3_rate_44100_32000.mka");
+    let doc = json_probe(&[
+        "--no-hwaccel",
+        "--threads",
+        "1",
+        "probe",
+        &path,
+        "--decode",
+        "--count-packets",
+        "--json",
+    ]);
+    let audio = &doc["streams"][0];
+    assert_eq!(audio["codec"], "mp3");
+    assert_eq!(audio["packets"]["count"], 19);
+    assert_eq!(audio["decoded"]["frames"], 19);
+    assert_eq!(audio["decoded"]["first"]["sample_rate"], 44100);
+    let changes = audio["decoded"]["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["frame"], 11);
+    assert_eq!(changes[0]["pts"], 287);
+    assert_eq!(changes[0]["shape"]["sample_rate"], 32000);
+    assert_eq!(
+        audio["decoded"].get("error"),
+        Some(&serde_json::Value::Null)
+    );
+    let video = json_probe(&[
+        "--no-hwaccel",
+        "probe",
+        "--decode",
+        "--json",
+        &spliced("h264_resize_64x48_96x64.h264"),
+    ]);
+    let change = &video["streams"][0]["decoded"]["changes"][0];
+    assert_eq!(change["frame"], 6);
+    assert_eq!(change.get("pts"), Some(&serde_json::Value::Null));
+    assert_eq!(change["shape"]["width"], 96);
+}
