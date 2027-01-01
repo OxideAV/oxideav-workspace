@@ -58,6 +58,26 @@ at every budget. In a run with a video stream the video codecs get the
 whole budget and audio codecs run serial; for `run`, a job's own
 `threads` key is used when the flag is absent.
 
+### Codec benchmarks
+
+`oxideav bench` times each backend separately. Decoders share a stream
+prepared by the first encoder that accepts the input. Use `--no-hwaccel`
+for a software-only comparison. `--duration` is the target in seconds
+per backend and side. The final drain counts toward elapsed time.
+
+```sh
+oxideav --threads 1 --no-hwaccel bench png --pixel-format rgb24 --width 640 --height 360 --prep-frames 8
+oxideav bench flac --sample-rate 44100 --sample-format s16 --channels 1 --side decode --json > flac.json
+```
+
+`--json` writes one object containing `system`, `options` and `results`
+to stdout. Progress goes to stderr. Each row records the actual dimensions
+after alignment, device, frame count, elapsed and media seconds, fps and
+realtime ratio. Audio duration uses the decoded sample count and rate.
+Check `error` before comparing rows. An unsupported format or unavailable
+device leaves the throughput fields null. Use `--prep-frames` to control
+memory use, especially with large RGB inputs.
+
 ### HLS inputs
 
 An HTTP Live Streaming playlist is an input like a file, on disk or

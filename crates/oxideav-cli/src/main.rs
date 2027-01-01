@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 
+mod bench;
 mod hls_args;
 mod hls_input;
 
@@ -265,21 +266,6 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Benchmark every backend of one or more codecs.
-    ///
-    /// For each registered impl of the given codec id (or every video +
-    /// audio codec when `--all` is set), times encode + decode through
-    /// the backend and reports frames-per-second. Useful for comparing
-    /// hardware (videotoolbox / audiotoolbox / VAAPI / NVENC) vs the
-    /// pure-Rust path, and for spotting SW codecs whose throughput is
-    /// too low to be useful.
-    ///
-    /// Methodology: synthesises 500 unique source frames once
-    /// (gradient for video, sine for audio), then loops them through
-    /// the codec for ~3 s wall-clock. fps = total iterations /
-    /// elapsed. The decode-side stream is produced by self-encoding
-    /// the same prep set with the first available encoder, so every
-    /// decoder backend benches against an identical bitstream.
     /// Inspect every backend of a codec — capabilities, limits,
     /// supported parameters — without running a benchmark.
     ///
@@ -295,29 +281,11 @@ enum Command {
         /// Codec id (e.g. `h264`, `aac`, `vp8`).
         codec: String,
     },
-    Bench {
-        /// Codec id (e.g. `h264`, `aac`, `vp8`). Required unless `--all` is set.
-        codec: Option<String>,
-        /// Bench every video + audio codec the runtime registers.
-        #[arg(long)]
-        all: bool,
-        /// Video frame width (default 1920).
-        #[arg(long, default_value_t = 1920)]
-        width: u32,
-        /// Video frame height (default 1080).
-        #[arg(long, default_value_t = 1080)]
-        height: u32,
-        /// Wall-clock seconds per backend × side (default 3.0).
-        #[arg(long, default_value_t = 3.0)]
-        duration: f64,
-        /// Number of unique source frames synthesised in the prep step
-        /// (default 500). The bench loop cycles through this set.
-        #[arg(long, default_value_t = 500)]
-        prep_frames: u32,
-        /// Limit which side(s) to bench. `decode`, `encode`, or `both`.
-        #[arg(long, default_value = "both")]
-        side: String,
-    },
+    /// Benchmark codec backends with a video gradient or audio tone.
+    ///
+    /// Preparation runs outside the timer. Decoders share one encoded
+    /// stream. Use --no-hwaccel to measure software implementations only.
+    Bench(bench::BenchArgs),
 }
 
 fn main() -> ExitCode {
@@ -437,25 +405,7 @@ fn main() -> ExitCode {
             "convert: oxideav was built without the `convert` feature",
         )),
         Command::Info { codec } => cmd_info(&registries, &codec),
-        Command::Bench {
-            codec,
-            all,
-            width,
-            height,
-            duration,
-            prep_frames,
-            side,
-        } => cmd_bench(
-            &registries,
-            codec,
-            all,
-            width,
-            height,
-            duration,
-            prep_frames,
-            &side,
-            threads,
-        ),
+        Command::Bench(args) => args.run(&registries, threads, cli.no_hwaccel),
     };
 
     match result {
@@ -1982,230 +1932,4 @@ fn print_options_schema(label: &str, schema: Option<&'static [oxideav::core::Opt
             w = name_w
         );
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn cmd_bench(
-    reg: &Registries,
-    codec: Option<String>,
-    all: bool,
-    width: u32,
-    height: u32,
-    duration: f64,
-    prep_frames: u32,
-    side: &str,
-    threads: usize,
-) -> oxideav::core::Result<()> {
-    use oxideav::core::MediaType;
-    use oxideav::pipeline::bench::{
-        BenchEvent, BenchOpts, BenchResult, BenchSide, Side, run_bench_all_in, run_bench_in,
-        system_info,
-    };
-    let budget = oxideav::pipeline::budget_from_threads(threads);
-
-    let parsed_side = match side {
-        "decode" => Side::Decode,
-        "encode" => Side::Encode,
-        "both" => Side::Both,
-        other => {
-            return Err(Error::invalid(format!(
-                "--side must be decode|encode|both (got `{other}`)"
-            )));
-        }
-    };
-    if !all && codec.is_none() {
-        return Err(Error::invalid("bench: pass a codec id, or use --all"));
-    }
-
-    let opts = BenchOpts {
-        prep_frames,
-        bench_duration_secs: duration,
-        width,
-        height,
-        side: parsed_side,
-        ..Default::default()
-    };
-
-    // Header: parameters + system info.
-    let sys = system_info();
-    println!("System:");
-    println!("  OS              : {}", sys.os);
-    println!(
-        "  CPU             : {} ({} core{})",
-        sys.cpu_brand,
-        sys.cpu_cores,
-        if sys.cpu_cores == 1 { "" } else { "s" }
-    );
-    if let Some(hw) = &sys.hw_accel_engine {
-        println!("  HW accel engine : {hw}");
-    }
-    println!();
-    println!("Bench parameters:");
-    println!("  prep frames     : {}", opts.prep_frames);
-    println!("  bench duration  : {:.1} s/run", opts.bench_duration_secs);
-    println!("  side            : {}", side);
-    println!("  codec threads   : {}", budget.threads);
-    println!();
-    println!("Video defaults:");
-    println!("  resolution      : {}×{}", opts.width, opts.height);
-    println!("  pixel format    : {:?}", opts.pix_fmt);
-    println!(
-        "  framerate       : {} fps ({}/{})",
-        opts.fps_num as f64 / opts.fps_den as f64,
-        opts.fps_num,
-        opts.fps_den
-    );
-    println!("  target bitrate  : {} kbit/s", opts.bitrate_video / 1000);
-    println!();
-    println!("Audio defaults:");
-    println!(
-        "  sample rate     : {} Hz, {:?}, {} channel{}",
-        opts.sample_rate,
-        opts.sample_format,
-        opts.channels,
-        if opts.channels == 1 { "" } else { "s" }
-    );
-    println!("  target bitrate  : {} kbit/s", opts.bitrate_audio / 1000);
-    println!();
-
-    // Streaming progress to stderr; full table accumulated for the
-    // summary at the end.
-    let on_event = |ev: BenchEvent| match ev {
-        BenchEvent::CodecStart {
-            codec_id,
-            media_type,
-            n_impls,
-        } => {
-            let kind = match media_type {
-                MediaType::Video => "video",
-                MediaType::Audio => "audio",
-                _ => "other",
-            };
-            eprintln!(
-                "[{kind}] {codec_id} ({n_impls} impl{})",
-                if n_impls == 1 { "" } else { "s" }
-            );
-        }
-        BenchEvent::PrepStart { .. } => {
-            eprint!("  prep... ");
-            let _ = std::io::Write::flush(&mut std::io::stderr());
-        }
-        BenchEvent::PrepDone {
-            encoder_used,
-            prep_packets,
-            ..
-        } => {
-            if let Some(name) = encoder_used {
-                eprintln!("done — {prep_packets} packets via {name}");
-            } else {
-                eprintln!("done");
-            }
-        }
-        BenchEvent::PrepFailed { reason, .. } => {
-            eprintln!("FAILED: {reason}");
-        }
-        BenchEvent::BenchStart {
-            backend,
-            side: bs,
-            hw,
-            priority,
-            ..
-        } => {
-            let hw_tag = if hw { "✓ HW" } else { ". SW" };
-            let side_tag = match bs {
-                BenchSide::Decode => "decode",
-                BenchSide::Encode => "encode",
-            };
-            eprint!("  {side_tag:<6} {backend:<22} {hw_tag} prio={priority}... ");
-            let _ = std::io::Write::flush(&mut std::io::stderr());
-        }
-        BenchEvent::BenchDone { result } => match (result.fps, result.realtime) {
-            (Some(fps), Some(rt)) => eprintln!("{fps:>10.1} fps  ({rt:>5.1}× realtime)"),
-            _ => eprintln!(
-                "FAIL: {}",
-                result.error.as_deref().unwrap_or("unknown error")
-            ),
-        },
-        BenchEvent::CodecDone { .. } => {
-            eprintln!();
-        }
-    };
-
-    let mut results: Vec<BenchResult> = if all {
-        run_bench_all_in(&reg.codecs, &opts, &budget, on_event)
-    } else {
-        let id = codec.unwrap();
-        let r = run_bench_in(&reg.codecs, &id, &opts, &budget, on_event);
-        if r.is_empty() {
-            return Err(Error::invalid(format!(
-                "bench: no implementations registered for `{id}`"
-            )));
-        }
-        r
-    };
-
-    println!("Summary:");
-
-    let mut last_kind = None;
-    let mut last_codec: Option<String> = None;
-    results.sort_by(|a, b| {
-        let mt_rank = |m: MediaType| match m {
-            MediaType::Video => 0,
-            MediaType::Audio => 1,
-            _ => 2,
-        };
-        mt_rank(a.media_type)
-            .cmp(&mt_rank(b.media_type))
-            .then(a.codec_id.cmp(&b.codec_id))
-            .then(a.priority.cmp(&b.priority))
-            .then((a.side as i32).cmp(&(b.side as i32)))
-    });
-
-    for r in &results {
-        let kind = r.media_type;
-        if Some(kind) != last_kind {
-            println!();
-            println!(
-                "{} codecs:",
-                match kind {
-                    MediaType::Video => "Video",
-                    MediaType::Audio => "Audio",
-                    _ => "Other",
-                }
-            );
-            println!(
-                "  {:<14}   {:<22}   {:<6}  {:<3}  {:>10}  {:>8}",
-                "Codec", "Backend", "Side", "HW", "fps", "realtime"
-            );
-            println!(
-                "  {:─<14}   {:─<22}   {:─<6}  {:─<3}  {:─>10}  {:─>8}",
-                "", "", "", "", "", ""
-            );
-            last_kind = Some(kind);
-            last_codec = None;
-        }
-        let codec_cell = if last_codec.as_deref() == Some(&r.codec_id) {
-            String::new()
-        } else {
-            last_codec = Some(r.codec_id.clone());
-            r.codec_id.clone()
-        };
-        let side_str = match r.side {
-            BenchSide::Decode => "decode",
-            BenchSide::Encode => "encode",
-        };
-        let hw_str = if r.hw { "✓" } else { "." };
-        let (fps_str, rt_str) = match (r.fps, r.realtime) {
-            (Some(fps), Some(rt)) => (format!("{:.1}", fps), format!("{:.1}×", rt)),
-            _ => (
-                r.error.clone().unwrap_or_else(|| "—".into()),
-                String::from("—"),
-            ),
-        };
-        println!(
-            "  {:<14}   {:<22}   {:<6}  {:<3}  {:>10}  {:>8}",
-            codec_cell, r.backend, side_str, hw_str, fps_str, rt_str
-        );
-    }
-    Ok(())
 }

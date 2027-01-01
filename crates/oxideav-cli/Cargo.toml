@@ -44,6 +44,7 @@ oxideav-hls = { workspace = true }
 oxideav-rtmp = { workspace = true, optional = true }
 oxideav-cli-convert = { workspace = true, optional = true }
 clap = { workspace = true }
+serde_json = "1"
 log = { workspace = true, features = ["std"] }
 
 # Per-engine HW probes. The `info <codec>` command calls each backend's

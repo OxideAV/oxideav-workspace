@@ -2751,6 +2751,7 @@ dependencies = [
  "oxideav-vaapi",
  "oxideav-vdpau",
  "oxideav-vulkan-video",
+ "serde_json",
 ]
 
 [[package]]
