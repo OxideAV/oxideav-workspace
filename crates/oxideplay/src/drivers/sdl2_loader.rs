@@ -56,7 +56,11 @@ pub const SDL_PIXELFORMAT_RGB24: u32 = 0x1710_1803;
 // SDL_PIXELFORMAT_RGBA32 is little-endian-aliased to ABGR8888:
 // SDL_DEFINE_PIXELFORMAT(PIXELTYPE_PACKED32, PACKEDORDER_ABGR=7, PACKEDLAYOUT_8888=6, 32, 4)
 //   = (1<<28) | (6<<24) | (7<<20) | (6<<16) | (32<<8) | 4 = 0x1676_2004
+#[cfg(target_endian = "little")]
 pub const SDL_PIXELFORMAT_RGBA32: u32 = 0x1676_2004;
+// Big endian uses PACKEDORDER_RGBA (4) for the same byte order.
+#[cfg(target_endian = "big")]
+pub const SDL_PIXELFORMAT_RGBA32: u32 = 0x1646_2004;
 
 // Event types (from SDL_events.h).
 pub const SDL_QUIT: u32 = 0x100;
@@ -497,7 +501,10 @@ mod tests {
         // 'I' | ('Y'<<8) | ('U'<<16) | ('V'<<24)
         assert_eq!(SDL_PIXELFORMAT_IYUV, 0x5655_5949);
         assert_eq!(SDL_PIXELFORMAT_RGB24, 0x1710_1803);
+        #[cfg(target_endian = "little")]
         assert_eq!(SDL_PIXELFORMAT_RGBA32, 0x1676_2004);
+        #[cfg(target_endian = "big")]
+        assert_eq!(SDL_PIXELFORMAT_RGBA32, 0x1646_2004);
     }
 
     #[test]

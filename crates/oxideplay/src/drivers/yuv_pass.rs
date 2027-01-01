@@ -649,19 +649,15 @@ fn convert_planes(
     warned: &mut bool,
 ) -> Option<([VideoPlane; 3], u32, u32)> {
     let (w, h) = (shape.width, shape.height);
-    let (y, u, v) = to_yuv420p(frame, shape.format, w, h);
-    let dims = plane_dims(PixelFormat::Yuv420P, w, h);
+    let yuv = to_yuv420p(frame, shape.format, w, h).ok()?;
     let plane = |data: Vec<u8>, (pw, _): (u32, u32)| VideoPlane {
         stride: pw as usize,
         data,
     };
     let longest = w.max(h);
     if longest <= max_dim {
-        return Some((
-            [plane(y, dims[0]), plane(u, dims[1]), plane(v, dims[2])],
-            w,
-            h,
-        ));
+        let mut planes = yuv.into_owned().planes.into_iter();
+        return Some(([planes.next()?, planes.next()?, planes.next()?], w, h));
     }
     let scale = longest.div_ceil(max_dim).max(2);
     // Even, so both chroma axes halve exactly.
@@ -677,22 +673,18 @@ fn convert_planes(
         *warned = true;
     }
     let out = plane_dims(PixelFormat::Yuv420P, new_w, new_h);
-    let shrink = |src: &[u8], from: (u32, u32), to: (u32, u32)| {
-        plane(box_downsample(src, from.0 as usize, to, scale as usize), to)
-    };
-    Some((
-        [
-            shrink(&y, dims[0], out[0]),
-            shrink(&u, dims[1], out[1]),
-            shrink(&v, dims[2], out[2]),
-        ],
-        new_w,
-        new_h,
-    ))
+    let planes = std::array::from_fn(|i| {
+        let src = &yuv.planes[i];
+        plane(
+            box_downsample(&src.data, src.stride, out[i], scale as usize),
+            out[i],
+        )
+    });
+    Some((planes, new_w, new_h))
 }
 
 /// Integer-factor box filter: each output byte averages one
-/// `factor × factor` block of the `src_w`-wide input plane.
+/// `factor × factor` block of the input plane at its original stride.
 fn box_downsample(src: &[u8], src_w: usize, (w, h): (u32, u32), factor: usize) -> Vec<u8> {
     let area = (factor * factor) as u32;
     let mut out = Vec::with_capacity(w as usize * h as usize);
@@ -830,6 +822,20 @@ mod tests {
             height,
             signal,
             geometry: VideoGeometry::new(),
+        }
+    }
+
+    #[test]
+    fn downsampling_keeps_padding_out_of_the_picture() {
+        let fmt = PixelFormat::Yuv420P;
+        let frame = flat(fmt, 17, 13, [88, 100, 190], 7);
+        let input = shape(fmt, 17, 13, ColorSignal::unspecified());
+        let mut warned = false;
+        let (planes, w, h) = convert_planes(&frame, input, 9, &mut warned).unwrap();
+        assert!(warned);
+        assert_eq!((w, h), (8, 6));
+        for (plane, (value, n)) in planes.iter().zip([(88, 48), (100, 12), (190, 12)]) {
+            assert_eq!(plane.data, vec![value; n]);
         }
     }
 

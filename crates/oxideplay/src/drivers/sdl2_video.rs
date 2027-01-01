@@ -1,5 +1,5 @@
 //! SDL2 video output engine. Owns an SDL window + renderer, streams
-//! decoded video frames into a YUV texture, and pumps SDL events
+//! decoded video frames into an RGB or YUV texture, and pumps SDL events
 //! (keyboard + close-requested) into [`PlayerEvent`]s.
 //!
 //! The SDL2 library is loaded + ref-counted through
@@ -21,10 +21,11 @@ use crate::drivers::engine::VideoEngine;
 use crate::drivers::placement::Placement;
 use crate::drivers::sdl2_loader::{self as ldr, SDL_Event, Sdl2Lib};
 use crate::drivers::sdl2_root::{self, SubsystemGuard};
-use crate::drivers::video_convert::to_yuv420p;
+use crate::drivers::video_convert::{checked_plane, to_yuv420p};
 
 struct TextureBundle {
     texture: *mut c_void,
+    format: u32,
     width: u32,
     height: u32,
 }
@@ -141,10 +142,13 @@ impl VideoEngine for SdlVideoEngine {
         if w == 0 || h == 0 {
             return Ok(());
         }
-        let need_new = match &self.texture {
-            Some(tb) => tb.width != w || tb.height != h,
-            None => true,
-        };
+        let format = sdl_pixel_format(fmt);
+        let width = c_int::try_from(w).map_err(|_| Error::invalid("SDL texture width"))?;
+        let height = c_int::try_from(h).map_err(|_| Error::invalid("SDL texture height"))?;
+        let need_new = self
+            .texture
+            .as_ref()
+            .is_none_or(|tb| (tb.width, tb.height, tb.format) != (w, h, format));
         if need_new {
             if let Some(old) = self.texture.take() {
                 unsafe { (self.lib.SDL_DestroyTexture)(old.texture) };
@@ -152,10 +156,10 @@ impl VideoEngine for SdlVideoEngine {
             let tex = unsafe {
                 (self.lib.SDL_CreateTexture)(
                     self.renderer,
-                    sdl_pixel_format(fmt),
+                    format,
                     ldr::SDL_TEXTUREACCESS_STREAMING,
-                    w as c_int,
-                    h as c_int,
+                    width,
+                    height,
                 )
             };
             if tex.is_null() {
@@ -166,31 +170,56 @@ impl VideoEngine for SdlVideoEngine {
             }
             self.texture = Some(TextureBundle {
                 texture: tex,
+                format,
                 width: w,
                 height: h,
             });
         }
 
-        let (yp_buf, up_buf, vp_buf) = to_yuv420p(frame, fmt, w, h);
-        let yp = w as c_int;
-        let up = w.div_ceil(2) as c_int;
-        let vp = up;
         if let Some(tb) = self.texture.as_ref() {
-            let rc = unsafe {
-                (self.lib.SDL_UpdateYUVTexture)(
-                    tb.texture,
-                    ptr::null(),
-                    yp_buf.as_ptr(),
-                    yp,
-                    up_buf.as_ptr(),
-                    up,
-                    vp_buf.as_ptr(),
-                    vp,
-                )
+            let pitch = |p: &oxideav_core::VideoPlane| {
+                c_int::try_from(p.stride).map_err(|_| Error::invalid("SDL texture pitch"))
+            };
+            // SDL takes the source pitch in bytes. Keep the original buffers
+            // alive until the synchronous update returns.
+            let (call, rc) = if format == ldr::SDL_PIXELFORMAT_IYUV {
+                let picture = to_yuv420p(frame, fmt, w, h)?;
+                let [y, u, v, ..] = picture.image_planes() else {
+                    return Err(Error::invalid("incomplete IYUV picture"));
+                };
+                // SAFETY: to_yuv420p checked each visible rectangle and
+                // the texture matches the frame size and format.
+                ("SDL_UpdateYUVTexture", unsafe {
+                    (self.lib.SDL_UpdateYUVTexture)(
+                        tb.texture,
+                        ptr::null(),
+                        y.data.as_ptr(),
+                        pitch(y)?,
+                        u.data.as_ptr(),
+                        pitch(u)?,
+                        v.data.as_ptr(),
+                        pitch(v)?,
+                    )
+                })
+            } else {
+                let bytes = fmt
+                    .plane_row_bytes(0, w)
+                    .ok_or_else(|| Error::invalid("RGB row width"))?;
+                let rgb = checked_plane(frame, 0, bytes, h as usize)?;
+                // SAFETY: checked_plane covers every visible byte, including
+                // the last row, in the packed format used by this texture.
+                ("SDL_UpdateTexture", unsafe {
+                    (self.lib.SDL_UpdateTexture)(
+                        tb.texture,
+                        ptr::null(),
+                        rgb.data.as_ptr().cast(),
+                        pitch(rgb)?,
+                    )
+                })
             };
             if rc != 0 {
                 return Err(Error::other(format!(
-                    "SDL_UpdateYUVTexture failed: {}",
+                    "{call} failed: {}",
                     self.lib.last_error()
                 )));
             }
@@ -246,10 +275,14 @@ impl VideoEngine for SdlVideoEngine {
         // (SDL_GetRendererInfo would tell us "opengl" / "direct3d" /
         // "software" / "metal" but the loader doesn't bind that
         // entry point today). Keep the banner honest: just the
-        // backend name + initial window size; the actual output is
-        // always IYUV for our uploaded planes.
+        // backend name, initial window size and active upload format.
         let (w, h) = self.initial_dims;
-        format!("sdl2  window: {w}x{h}  upload: IYUV (4:2:0)")
+        let layout = match sdl_pixel_format(self.src_format) {
+            ldr::SDL_PIXELFORMAT_RGB24 => "RGB24",
+            ldr::SDL_PIXELFORMAT_RGBA32 => "RGBA32",
+            _ => "IYUV (4:2:0)",
+        };
+        format!("sdl2  window: {w}x{h}  upload: {layout}")
     }
 
     fn set_source_video_params(&mut self, params: &CodecParameters) {
@@ -272,11 +305,8 @@ impl VideoEngine for SdlVideoEngine {
 
 fn sdl_pixel_format(fmt: PixelFormat) -> u32 {
     match fmt {
-        PixelFormat::Yuv420P => ldr::SDL_PIXELFORMAT_IYUV,
-        PixelFormat::Yuv422P | PixelFormat::Yuv444P => ldr::SDL_PIXELFORMAT_IYUV,
         PixelFormat::Rgb24 => ldr::SDL_PIXELFORMAT_RGB24,
         PixelFormat::Rgba => ldr::SDL_PIXELFORMAT_RGBA32,
-        PixelFormat::Gray8 => ldr::SDL_PIXELFORMAT_IYUV,
         _ => ldr::SDL_PIXELFORMAT_IYUV,
     }
 }
@@ -361,6 +391,37 @@ fn map_sdl_key(sym: i32, modmask: u16) -> Option<PlayerEvent> {
 mod tests {
     use super::*;
     use oxideav_core::{CleanAperture, DisplayOrientation, Rational};
+
+    /// Run with SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software in a
+    /// dedicated test process so other SDL clients keep their driver.
+    #[test]
+    #[ignore = "needs the SDL2 shared library and a video driver"]
+    fn switches_texture_layout_at_constant_size() {
+        use oxideav_core::VideoPlane;
+        let mut engine = SdlVideoEngine::new((7, 5)).unwrap();
+        let plane = |stride: usize, rows| VideoPlane {
+            stride,
+            data: vec![100; stride * rows],
+        };
+        for fmt in [
+            PixelFormat::Rgb24,
+            PixelFormat::Yuv420P,
+            PixelFormat::Rgba,
+            PixelFormat::Gray8,
+            PixelFormat::Rgb24,
+        ] {
+            engine.src_format = fmt;
+            let planes = match fmt {
+                PixelFormat::Rgb24 => vec![plane(24, 5)],
+                PixelFormat::Rgba => vec![plane(32, 5)],
+                PixelFormat::Gray8 => vec![plane(8, 5)],
+                _ => vec![plane(8, 5), plane(6, 3), plane(8, 3)],
+            };
+            engine
+                .present(&VideoFrame { pts: None, planes })
+                .unwrap_or_else(|e| panic!("{fmt:?}: {e}"));
+        }
+    }
 
     fn rect(x: c_int, y: c_int, w: c_int, h: c_int) -> ldr::SDL_Rect {
         ldr::SDL_Rect { x, y, w, h }
