@@ -44,6 +44,7 @@ oxideav-hls = { workspace = true }
 oxideav-rtmp = { workspace = true, optional = true }
 oxideav-cli-convert = { workspace = true, optional = true }
 clap = { workspace = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = { workspace = true, features = ["std"] }
 

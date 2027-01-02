@@ -171,6 +171,30 @@ fn finish_packet_report(mut out: impl Write, doc: &Value) -> std::io::Result<()>
     out.write_all(b"}")
 }
 
+// Serialize from the stack. Building a JSON value here allocates an
+// object, its keys and a nested time base for every packet.
+#[derive(serde::Serialize)]
+struct PacketRecord {
+    corrupt: bool,
+    discard: bool,
+    dts: Option<i64>,
+    duration: Option<i64>,
+    header: bool,
+    index: u64,
+    keyframe: bool,
+    pts: Option<i64>,
+    size_bytes: usize,
+    stream_index: u32,
+    time_base: PacketTimeBase,
+    unit_boundary: bool,
+}
+
+#[derive(serde::Serialize)]
+struct PacketTimeBase {
+    den: i64,
+    num: i64,
+}
+
 fn write_packet(
     mut out: impl Write,
     index: u64,
@@ -185,14 +209,23 @@ fn write_packet(
         }
         serde_json::to_writer(
             out,
-            &json!({
-                "index":index, "stream_index":pkt.stream_index,
-                "time_base":{"num":tb.num(),"den":tb.den()},
-                "pts":pkt.pts, "dts":pkt.dts, "duration":pkt.duration,
-                "size_bytes":pkt.data.len(), "keyframe":flags.keyframe,
-                "header":flags.header,"corrupt":flags.corrupt,"discard":flags.discard,
-                "unit_boundary":flags.unit_boundary,
-            }),
+            &PacketRecord {
+                corrupt: flags.corrupt,
+                discard: flags.discard,
+                dts: pkt.dts,
+                duration: pkt.duration,
+                header: flags.header,
+                index,
+                keyframe: flags.keyframe,
+                pts: pkt.pts,
+                size_bytes: pkt.data.len(),
+                stream_index: pkt.stream_index,
+                time_base: PacketTimeBase {
+                    den: tb.den(),
+                    num: tb.num(),
+                },
+                unit_boundary: flags.unit_boundary,
+            },
         )?;
         return Ok(());
     }
@@ -730,11 +763,18 @@ fn human_bytes(n: usize) -> String {
 
 /// Format microseconds as `HH:MM:SS.cc` (ffprobe-compatible).
 fn format_duration_hhmmss(micros: i64) -> String {
-    let total_s = (micros as f64) / 1_000_000.0;
-    let h = (total_s / 3600.0) as u64;
-    let m = ((total_s % 3600.0) / 60.0) as u64;
-    let s = total_s - (h as f64) * 3600.0 - (m as f64) * 60.0;
-    format!("{:02}:{:02}:{:05.2}", h, m, s)
+    // Round before splitting into parts so 59.999 seconds carries
+    // into the next minute. unsigned_abs also covers i64::MIN.
+    let cs = (micros.unsigned_abs() + 5000) / 10000;
+    let sign = if micros < 0 && cs != 0 { "-" } else { "" };
+    let seconds = cs / 100;
+    format!(
+        "{sign}{:02}:{:02}:{:02}.{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60,
+        cs % 100
+    )
 }
 
 /// The output-describing fields of a stream, for change detection and
@@ -804,6 +844,21 @@ impl std::fmt::Display for Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centiseconds_carry_into_minutes_and_hours() {
+        for (us, expected) in [
+            (0, "00:00:00.00"),
+            (-1, "00:00:00.00"),
+            (59_994_999, "00:00:59.99"),
+            (59_995_000, "00:01:00.00"),
+            (3_599_999_999, "01:00:00.00"),
+            (-3_600_000_000, "-01:00:00.00"),
+            (i64::MIN, "-2562047788:00:54.78"),
+        ] {
+            assert_eq!(format_duration_hhmmss(us), expected);
+        }
+    }
 
     #[test]
     fn tags_keep_distinct_values_in_input_order() {
