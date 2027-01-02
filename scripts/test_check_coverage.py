@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -135,7 +136,7 @@ class CoverageTest(unittest.TestCase):
         packages = [self.package.name]
         baseline = coverage.read_baseline(source, packages)
         args = SimpleNamespace(
-            packages=packages, target_dir=self.root, lib=False, offline=True, html=None,
+            packages=packages, target_dir=self.root, jobs=1, lib=False, offline=True, html=None,
             lcov=None, fail_under=0, max_drop=0,
         )
         measure.return_value = (5, 100000, 92343, [])
@@ -156,7 +157,7 @@ class CoverageTest(unittest.TestCase):
         (other / "Cargo.toml").touch()
         measure.side_effect = [(1, 3, 2, []), (1, 100, 100, [])]
         args = SimpleNamespace(
-            packages=[self.package.name, other.name], target_dir=self.root,
+            packages=[self.package.name, other.name], target_dir=self.root, jobs=1,
             lib=False, offline=True, html=None, lcov=None, fail_under=66.67,
         )
         out, err = io.StringIO(), io.StringIO()
@@ -169,6 +170,53 @@ class CoverageTest(unittest.TestCase):
             args.fail_under = 75
             self.assertEqual(coverage.run(args, ()), 0)
 
+    def test_parallelism_requires_positive_limit(self):
+        for n in ("-1", "0"):
+            with patch("sys.argv", ["check", "--jobs", n, "oxideav-sample"]):
+                with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                    coverage.main()
+
+    @patch("check_coverage.measure")
+    def test_parallel_jobs_use_separate_caches_and_order_the_csv(self, measure):
+        names = ["oxideav-sample", "oxideav-fast", "oxideav-broken", "oxideav-last"]
+        for name in names[1:]:
+            path = self.package.parent / name
+            path.mkdir()
+            (path / "Cargo.toml").touch()
+        rendezvous = threading.Barrier(2, timeout=10)
+        done = threading.Event()
+        targets = {}
+
+        def fake(package, target, *args):
+            name = package.name
+            targets[name] = target
+            if name in names[:2]:
+                rendezvous.wait()
+            if name == names[0]:
+                self.assertTrue(done.wait(10))
+            if name == names[2]:
+                raise ValueError("failed in worker")
+            if name == names[3]:
+                done.set()
+            return (1, 4, 3, [("src/lib.rs", 4, 3)])
+
+        measure.side_effect = fake
+        args = SimpleNamespace(
+            packages=names + [names[0]], target_dir=self.root, jobs=2, lib=False,
+            offline=True, html=None, lcov=None, fail_under=0,
+        )
+        out, err, files = io.StringIO(), io.StringIO(), io.StringIO()
+        with patch.object(coverage, "ROOT", self.root), redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(coverage.run(args, (), files), 1)
+        self.assertEqual(measure.call_count, 4)
+        self.assertEqual(len(set(targets.values())), 2)
+        self.assertNotEqual(targets[names[0]], targets[names[1]])
+        self.assertEqual(targets[names[1]], targets[names[3]])
+        self.assertIn("oxideav-broken: failed in worker", err.getvalue())
+        for stream in (out, files):
+            self.assertEqual([line.split(",")[0] for line in stream.getvalue().splitlines()[1:]],
+                             [names[0], names[1], names[3]])
+
     @patch("check_coverage.measure")
     def test_failures_are_visible_and_never_counted(self, measure):
         broken = self.package.parent / "oxideav-broken"
@@ -177,7 +225,7 @@ class CoverageTest(unittest.TestCase):
         measure.side_effect = [ValueError("failed tests"), (13, 30, 25, [("src/lib.rs", 30, 25)])]
         args = SimpleNamespace(
             packages=["../crates", "oxideav-broken", self.package.name, self.package.name],
-            target_dir=self.root, lib=False, offline=True, html=None, lcov=None, fail_under=0,
+            target_dir=self.root, jobs=1, lib=False, offline=True, html=None, lcov=None, fail_under=0,
         )
         out, err, files = io.StringIO(), io.StringIO(), io.StringIO()
         with patch.object(coverage, "ROOT", self.root), redirect_stdout(out), redirect_stderr(err):

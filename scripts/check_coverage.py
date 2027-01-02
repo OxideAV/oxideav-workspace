@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure Rust source coverage for selected workspace packages.
 
-    python3 scripts/check_coverage.py --files files.csv oxideav-g711 oxideplay > coverage.csv
+    python3 scripts/check_coverage.py --jobs 2 --files files.csv oxideav-g711 oxideplay > coverage.csv
     python3 scripts/coverage_report.py coverage.csv files.csv -o coverage.html
     python3 scripts/check_coverage.py --files files.csv --html target/html oxideplay
     python3 scripts/check_coverage.py --lcov target/lcov --fail-under 85 oxideav-g711
@@ -19,7 +19,12 @@ requested package must have exactly one baseline row.
 
 Install the active toolchain's LLVM tools with `rustup component add
 llvm-tools-preview`. Instrumented builds use target/coverage by default.
-Each package runs separately with its default features. Counts cover the
+Each package runs separately with its default features. --jobs N can run
+N packages at once. Each worker caches builds under its own target/coverage/worker-N
+directory, trading disk space for concurrency. CSV rows stay in request
+order. CARGO_BUILD_JOBS and RUST_TEST_THREADS apply per worker.
+
+Counts cover the
 package's src/ tree, including inline tests. Integration tests contribute
 hits but their own source lines are excluded. Ignored tests and doctests
 are outside the run. A failed package returns a nonzero exit status and
@@ -27,6 +32,7 @@ does not contribute a row to the CSV.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import csv
 from fractions import Fraction
@@ -37,6 +43,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -218,6 +226,48 @@ def read_baseline(source, packages):
     return baseline
 
 
+def measurements(args, tools):
+    """Schedule each package once. Only the calling thread writes CSVs."""
+    names = dict.fromkeys(args.packages)
+    target = args.target_dir.resolve()
+    workers = min(args.jobs, len(names))
+    local = threading.local()
+    slots = iter(range(workers))
+
+    def setup():
+        # Keep one target per worker for the entire run. Concurrent
+        # Cargo invocations on the same target would block each other.
+        local.target = target / f"worker-{next(slots)}"
+
+    def collect(name):
+        package = ROOT / "crates" / name
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or not (package / "Cargo.toml").is_file():
+            print(f"Unknown workspace package {name!r}", file=sys.stderr)
+            return name, None
+        print(f"Measuring {name}", file=sys.stderr)
+        start = time.monotonic()
+        try:
+            result = measure(
+                package, local.target, tools, args.lib, args.offline, args.html, args.lcov,
+            )
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            print(f"{name}: {error}", file=sys.stderr)
+            return name, None
+        if workers > 1:
+            print(f"Measured {name} in {time.monotonic() - start:.1f}s", file=sys.stderr)
+        return name, result
+
+    if workers <= 1:
+        local.target = target
+        yield from map(collect, names)
+        return
+    pool = ThreadPoolExecutor(max_workers=workers, initializer=setup)
+    try:
+        yield from pool.map(collect, names)
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
 def run(args, tools, files=None, baseline=None):
     fields = ["lines", "covered", "missed", "line_percent"]
     if files is not None:
@@ -226,21 +276,11 @@ def run(args, tools, files=None, baseline=None):
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["package", "passed", *fields])
     failed = False
-    for name in dict.fromkeys(args.packages):
-        package = ROOT / "crates" / name
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or not (package / "Cargo.toml").is_file():
-            print(f"Unknown workspace package {name!r}", file=sys.stderr)
+    for name, result in measurements(args, tools):
+        if result is None:
             failed = True
             continue
-        print(f"Measuring {name}", file=sys.stderr)
-        try:
-            passed, count, covered, rows = measure(
-                package, args.target_dir.resolve(), tools, args.lib, args.offline, args.html, args.lcov,
-            )
-        except (OSError, ValueError, subprocess.CalledProcessError) as error:
-            print(f"{name}: {error}", file=sys.stderr)
-            failed = True
-            continue
+        passed, count, covered, rows = result
         if files is not None:
             for path, total, hits in rows:
                 details.writerow([name, path, *counts(total, hits)])
@@ -267,6 +307,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("packages", nargs="+", help="workspace package names")
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target/coverage")
+    parser.add_argument("--jobs", type=int, default=1, metavar="N",
+                        help="run up to N packages in parallel with separate build caches (default 1)")
     parser.add_argument("--lib", action="store_true", help="only run library unit tests")
     parser.add_argument("--offline", action="store_true", help="pass --offline to cargo test")
     parser.add_argument("--files", type=Path, help="write per-source coverage to this CSV file")
@@ -282,6 +324,8 @@ def main():
         help="allow this many percentage points below --baseline (default 0)",
     )
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     if args.max_drop is not None and not args.baseline:
         parser.error("--max-drop requires --baseline")
     args.max_drop = args.max_drop or 0
