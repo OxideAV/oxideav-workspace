@@ -2765,7 +2765,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-cli-convert"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "indexmap",
  "oxideav-avif",
