@@ -334,3 +334,36 @@ fn capped_decode_drains_only_the_selected_packets() {
         serde_json::json!([])
     );
 }
+
+#[test]
+fn show_packets_streams_one_json_document_with_matching_totals() {
+    let path = spliced("mp3_rate_44100_32000.mka");
+    let doc = json_probe(&[
+        "--no-hwaccel",
+        "probe",
+        &path,
+        "--json",
+        "--decode",
+        "--show-packets",
+        "--max-packets",
+        "6",
+    ]);
+    let packets = doc["packets"].as_array().unwrap();
+    assert_eq!(packets.len(), 6);
+    let stream = &doc["streams"][0];
+    for (i, pkt) in packets.iter().enumerate() {
+        assert_eq!(pkt["stream_index"], stream["index"]);
+        assert_eq!(pkt["index"], i);
+        assert_eq!(pkt["time_base"], stream["time_base"]);
+    }
+    let size: u64 = packets
+        .iter()
+        .map(|p| p["size_bytes"].as_u64().unwrap())
+        .sum();
+    assert_eq!(stream["packets"]["size_bytes"], size);
+    assert_eq!(stream["decoded"]["frames"], 6);
+    let text = oxideav(&["probe", &path, "--show-packets", "--max-packets", "2"]);
+    assert!(text.ok, "{}", text.stderr);
+    assert_eq!(text.stdout.matches("Packet #").count(), 2);
+    assert!(text.stdout.contains("Packet #0 stream #0 time_base="));
+}

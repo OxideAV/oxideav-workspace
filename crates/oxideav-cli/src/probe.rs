@@ -1,7 +1,7 @@
 //! Container inspection and optional one-pass packet and frame statistics.
 
 use super::{detect_input_format, hls_input};
-use oxideav::core::{CodecParameters, Error};
+use oxideav::core::{CodecParameters, Error, SharedPacket};
 use oxideav::core::{Demuxer, MediaType, Result, TimeBase};
 use oxideav::pipeline::{CodecPreferences, budget_from_threads};
 use oxideav::{Registries, StreamDecoder};
@@ -20,6 +20,10 @@ pub(super) struct Args {
     /// Scan all streams for packet counts, keyframe flags and payload sizes.
     #[arg(long)]
     count_packets: bool,
+    /// Stream packet times, flags and sizes in demux order. Implies
+    /// --count-packets. Use --max-packets to bound a live scan.
+    #[arg(long)]
+    show_packets: bool,
     /// Stop after N packets across all streams. Implies --count-packets.
     /// Useful for live inputs. Decoders drain buffered output at the limit.
     #[arg(long, value_name="N", value_parser=clap::value_parser!(u64).range(1..))]
@@ -39,7 +43,7 @@ impl Args {
     }
 
     fn counting(&self) -> bool {
-        self.count_packets || self.max_packets.is_some()
+        self.count_packets || self.show_packets || self.max_packets.is_some()
     }
 
     // Keep header reporting independent of override values. Clone only
@@ -110,6 +114,12 @@ impl Args {
             header.print();
             None
         };
+        // Stream the packet array before the summary, which only
+        // becomes available when the scan finishes.
+        let mut output = std::io::BufWriter::new(std::io::stdout());
+        if self.show_packets && self.json {
+            output.write_all(br#"{"packets":["#)?;
+        }
         if self.scans_packets() {
             let scan = Scan::read(
                 &mut *demuxer,
@@ -118,7 +128,17 @@ impl Args {
                 threads,
                 &overrides,
                 self.max_packets,
-            );
+                |index, pkt| {
+                    if self.show_packets {
+                        if self.json {
+                            write_packet(&mut output, index, pkt, true)?;
+                        } else {
+                            write_packet(&mut std::io::stdout().lock(), index, pkt, false)?;
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
             if let Some(doc) = report.as_mut() {
                 scan.append(doc, self.counting());
             } else {
@@ -126,12 +146,86 @@ impl Args {
             }
         }
         if let Some(doc) = report {
-            let mut out = std::io::stdout().lock();
-            serde_json::to_writer(&mut out, &doc).map_err(std::io::Error::other)?;
-            writeln!(out)?;
+            if self.show_packets {
+                finish_packet_report(&mut output, &doc)?;
+            } else {
+                serde_json::to_writer(&mut output, &doc).map_err(std::io::Error::other)?;
+            }
+            writeln!(output)?;
+            output.flush()?;
         }
         Ok(())
     }
+}
+
+/// Complete the JSON object after writing the individual packet records.
+/// Keys and values go through the same serializer as a regular probe.
+fn finish_packet_report(mut out: impl Write, doc: &Value) -> std::io::Result<()> {
+    out.write_all(b"]")?;
+    for (key, value) in doc.as_object().expect("header report is an object") {
+        out.write_all(b",")?;
+        serde_json::to_writer(&mut out, key)?;
+        out.write_all(b":")?;
+        serde_json::to_writer(&mut out, value)?;
+    }
+    out.write_all(b"}")
+}
+
+fn write_packet(
+    mut out: impl Write,
+    index: u64,
+    pkt: &SharedPacket,
+    json: bool,
+) -> std::io::Result<()> {
+    let flags = pkt.flags;
+    let tb = pkt.time_base;
+    if json {
+        if index != 0 {
+            out.write_all(b",")?;
+        }
+        serde_json::to_writer(
+            out,
+            &json!({
+                "index":index, "stream_index":pkt.stream_index,
+                "time_base":{"num":tb.num(),"den":tb.den()},
+                "pts":pkt.pts, "dts":pkt.dts, "duration":pkt.duration,
+                "size_bytes":pkt.data.len(), "keyframe":flags.keyframe,
+                "header":flags.header,"corrupt":flags.corrupt,"discard":flags.discard,
+                "unit_boundary":flags.unit_boundary,
+            }),
+        )?;
+        return Ok(());
+    }
+    write!(
+        out,
+        "Packet #{index} stream #{} time_base={}/{}",
+        pkt.stream_index,
+        tb.num(),
+        tb.den()
+    )?;
+    for (name, ticks) in [
+        ("pts", pkt.pts),
+        ("dts", pkt.dts),
+        ("duration", pkt.duration),
+    ] {
+        match ticks {
+            Some(t) => write!(out, " {name}={t}")?,
+            None => write!(out, " {name}=?")?,
+        }
+    }
+    write!(out, " size_bytes={}", pkt.data.len())?;
+    for (label, set) in [
+        ("keyframe", flags.keyframe),
+        ("header", flags.header),
+        ("corrupt", flags.corrupt),
+        ("discard", flags.discard),
+        ("unit_boundary", flags.unit_boundary),
+    ] {
+        if set {
+            write!(out, " {label}")?;
+        }
+    }
+    writeln!(out)
 }
 
 struct Header<'a> {
@@ -456,7 +550,8 @@ impl Scan {
         threads: usize,
         overrides: &HashMap<u32, CodecParameters>,
         limit: Option<u64>,
-    ) -> Self {
+        mut observe: impl FnMut(u64, &SharedPacket) -> std::io::Result<()>,
+    ) -> Result<Self> {
         let budget = budget_from_threads(threads);
         let mut streams: Vec<_> = demuxer
             .streams()
@@ -506,6 +601,7 @@ impl Scan {
                 Err(e) if e.is_eof() => break None,
                 Err(e) => break Some(e.to_string()),
             };
+            observe(packets_read, &pkt)?;
             packets_read += 1;
             // The common case has zero-based, contiguous stream ids.
             // Retain the index lookup for sparse or reordered streams.
@@ -543,12 +639,12 @@ impl Scan {
                 d.decoder = None;
             }
         }
-        Self {
+        Ok(Self {
             streams,
             error,
             packets_read,
             limit,
-        }
+        })
     }
 
     fn append(&self, doc: &mut Value, count: bool) {
@@ -722,5 +818,43 @@ mod tests {
             distinct_tags(&tags),
             [("artist", "A"), ("title", "B"), ("artist", "C")]
         );
+    }
+}
+
+#[cfg(test)]
+mod packet_output_tests {
+    use super::*;
+    #[test]
+    fn json_stream_handles_empty_input_and_escaped_summary_fields() {
+        for n in 0..=2 {
+            let mut bytes = br#"{"packets":["#.to_vec();
+            let mut pkt = SharedPacket::new(9, TimeBase::new(1, 90_000), vec![13, 21])
+                .with_pts(-123)
+                .with_duration(42);
+            pkt.flags.header = true;
+            pkt.flags.discard = true;
+            for index in 0..n {
+                write_packet(&mut bytes, index, &pkt, true).unwrap();
+            }
+            let summary = json!({"input":"a\"b","demux_error":"line\nbreak"});
+            finish_packet_report(&mut bytes, &summary).unwrap();
+            let mut doc: Value = serde_json::from_slice(&bytes).unwrap();
+            let packets = doc.as_object_mut().unwrap().remove("packets").unwrap();
+            assert_eq!(doc, summary);
+            let packets = packets.as_array().unwrap();
+            assert_eq!(packets.len(), n as usize);
+            for (i, pkt) in packets.iter().enumerate() {
+                assert_eq!(pkt["index"], i);
+                assert_eq!(pkt["stream_index"], 9);
+                assert_eq!(pkt["time_base"], json!({"num":1,"den":90000}));
+                assert_eq!(pkt["pts"], -123);
+                assert_eq!(pkt["dts"], Value::Null);
+                assert_eq!(pkt["duration"], 42);
+                assert_eq!(pkt["size_bytes"], 2);
+                assert_eq!(pkt["header"], true);
+                assert_eq!(pkt["discard"], true);
+                assert!(pkt.get("data").is_none());
+            }
+        }
     }
 }

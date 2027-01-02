@@ -177,6 +177,7 @@ HTTP(S) URLs.
 $ oxideav list                           # print registered codecs + containers
 $ oxideav probe song.flac
 $ oxideav probe --json --count-packets movie.mkv
+$ oxideav probe --json --show-packets --max-packets 25 live.m3u8
 $ oxideav probe --json --decode --threads 2 movie.mp4
 $ oxideav transcode song.flac song.wav
 $ oxideav remux input.ogg output.mkv
@@ -231,6 +232,11 @@ The container duration is in microseconds. Each stream has a rational
 
 - `--count-packets` reads to the end and reports packet count, flagged
   keyframes and payload bytes per stream. It can run without a decoder.
+- `--show-packets` lists individual packets in demux order and includes
+  counts. In JSON the top-level `packets` array is streamed first. Each
+  entry has its own `time_base`, `pts`, `dts` and `duration` in ticks,
+  a zero-based index, stream index, flags and payload size. No payload
+  bytes are printed. Pair it with `--max-packets` for a live feed.
 - `--max-packets 100` counts up to 100 packets across all streams.
   Combine it with `--decode` to drain decoded frames for that prefix.
   In JSON, `scan.packets_read` is the total scanned. `scan.stop_reason`
