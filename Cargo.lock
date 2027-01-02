@@ -3012,7 +3012,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-h266"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "oxideav-core",
  "oxideav-pixfmt",
@@ -3459,7 +3459,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-nvidia"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "dlsym",
  "linkme",
