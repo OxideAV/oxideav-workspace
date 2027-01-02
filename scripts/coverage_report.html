@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OxideAV · Coverage explorer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f5;color:#192e39;font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#0d2d36;color:#f9fbf9;padding:32px 0 38px;border-top:4px solid #36c899}
+main,.wrap{width:min(1136px,94%);margin:auto}
+.brand{display:flex;justify-content:space-between;align-items:center;color:#bad7dc;font-size:13px}
+.logo{display:inline-flex;align-items:center;font-weight:780;color:#effffb;font-size:18px;letter-spacing:-.4px;gap:8px}
+h1{font-size:clamp(28px,4vw,42px);letter-spacing:-1.3px;margin:22px 0}
+a,button{color:#036459}a{text-underline-offset:3px}
+header a{color:#a8e7d2}p{margin:0}
+.summary{display:grid;grid-template-columns:repeat(4,1fr);column-gap:28px;row-gap:16px}
+.summary div{border-top:1px solid #3e6067;padding-top:13px;color:#c7dcdf;font-size:14px}
+strong{display:block;color:white;font-size:clamp(24px,3vw,31px);font-weight:640;letter-spacing:-.7px}
+.summary div:first-child strong{color:#77e9bd}
+.note{color:#475c68;font-size:14px;margin:20px 0 26px;max-width:950px}
+.bar,.toolbar,.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.toolbar,.row{justify-content:space-between}
+input,select,button{border-radius:7px;background:white;border:1px solid #bdcbcc;font:inherit;padding:8px 13px}
+input{min-width:min(295px,86vw)}input,select{color:#192e39}
+button,select{cursor:pointer}
+button[aria-pressed="true"]{background:#116b5e;border-color:#116b5e;color:white}
+button:hover{box-shadow:0 0 0 1px #169680}
+nav.bar{gap:4px}
+.row{margin:15px 0 10px;color:#536772;font-size:13px}
+.scroll{overflow:auto;background:white;border-radius:12px;border:1px solid #d7e1e0}
+table{border-collapse:collapse;width:100%;text-align:right;font-size:14px}
+th{color:#445964;background:#ebf0f0;font-weight:590;font-size:13px;white-space:nowrap}
+th,td{padding:13px 15px;border-bottom:1px solid #dfe7e7}
+td:first-child,th:first-child{text-align:left}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover{background:#f5fbf9}
+.pos{color:#057750}.neg{color:#b2481f}
+th button,td button{font:inherit;border:none;color:inherit;padding:0;background:transparent;text-align:inherit}
+th button:hover,td button:hover{box-shadow:none;text-decoration:underline}
+td button,td a{font:600 13px ui-monospace,monospace;color:#085b55;overflow-wrap:anywhere}
+td:first-child{min-width:190px;max-width:400px}
+td small{display:block;color:#5a707e;margin-top:3px}
+th[aria-sort=descending] button:after{content:' ↓'}th[aria-sort=ascending] button:after{content:' ↑'}
+.percent{white-space:nowrap}
+.track{display:inline-block;width:90px;vertical-align:middle;border-radius:3px;background:#f4dac7;height:8px;text-align:left;overflow:hidden;margin-right:10px}
+.track i{background:#2a9780;display:block;height:100%}
+.percent b{font-weight:600;width:65px;display:inline-block}
+#more{display:block;margin:20px auto}
+[hidden]{display:none!important}
+footer{margin:25px 0 44px;color:#455e68;line-height:1.7;font-size:14px}
+footer h2{font-size:18px;color:#192e39}
+@media(max-width:760px){.summary{grid-template-columns:repeat(2,1fr)}.track{display:none}th,td{padding:11px}header{padding:18px 0 25px}.brand{align-items:flex-start}.brand>span:last-child{max-width:50%;text-align:right}.bar{gap:8px}td:first-child{min-width:134px}.scroll{border-radius:6px}main,.wrap{width:91%}}
+</style>
+<header><div class="wrap"><div class="brand"><span class="logo">
+<svg width="27" height="27" viewBox="0 0 27 27" fill="none" stroke="#6be6b6" stroke-width="3.5" stroke-linecap="round" aria-hidden="true"><path d="M3 12v3m5-8v13M13.5 3v21M19 7v13m5-8v3"/></svg>OxideAV</span>
+<span id="version">Coverage report</span></div>
+<h1>Line coverage</h1>
+<div class="summary" id="summary"></div>
+</div></header>
+<main>
+<p class="note" id="note"></p>
+<div class="toolbar">
+<nav class="bar" aria-label="Report"><button id="packages" aria-pressed="true">Packages</button><button id="files" aria-pressed="false">Source files</button></nav>
+<div class="bar"><input type="search" id="search" placeholder="Filter by package" aria-label="Filter rows"><select id="filter" aria-label="Line coverage filter"><option value="101">All coverage</option><option value="100">Missed lines</option><option value="95">Below 95%</option><option value="90">Below 90%</option><option value="85">Below 85%</option></select><button id="clear">Reset</button></div></div>
+<div class="row"><span id="count" aria-live="polite"></span><span id="help"></span></div>
+<div class="scroll"><table aria-label="Coverage"><thead><tr id="titles"></tr></thead><tbody id="list"></tbody></table></div><button id="more" hidden>Show more</button>
+<footer>
+  <h2>Reading the results</h2>
+  <p>The totals above cover all packages. Weighted coverage counts each instrumented line once.
+  Inline tests count toward source coverage. Tests may skip work when a fixture or device is unavailable.</p>
+  <p id="baseline">Changes are percentage points against the supplied baseline. Compare runs using
+  the same test scope and compiler settings. New rows have no earlier measurement.</p>
+  <p id="mismatch">LLVM reported profile mismatches for the marked packages. Their coverage may be understated.</p>
+</footer>
+</main>
+<script type="application/json" id="data"><!--DATA--></script>
+<script>
+const {packages, files, links, revision} = JSON.parse(document.getElementById('data').textContent);
+const byId = id => document.getElementById(id);
+const fmt = n => n.toLocaleString('en-US');
+const pct = n => n.toFixed(2) + '%';
+function elem(parent, tag, label) {
+    const child = document.createElement(tag);
+    if (label != null) child.textContent = label;
+    parent.appendChild(child);
+    return child;
+}
+for (const group of [files, packages]) {
+    for (const row of group) {
+        row.coverage = row.hits * 100 / row.lines;
+        row.missed = row.lines - row.hits;
+        row.delta = row.previous == null ? null : row.coverage - row.previous;
+    }
+}
+if (revision) {
+    byId('version').textContent = 'Workspace ';
+    elem(byId('version'), 'a', revision.slice(0, 12)).href =
+        'https://github.com/OxideAV/oxideav-workspace/commit/' + revision;
+}
+function total(rows, key) {
+    return rows.reduce((sum, row) => sum + row[key], 0);
+}
+function metric(value, label) {
+    const box = elem(byId('summary'), 'div');
+    elem(box, 'strong', value);
+    box.append(label);
+}
+metric(pct(total(packages, 'hits') * 100 / total(packages, 'lines')), 'Weighted coverage');
+metric(fmt(total(packages, 'tests')), 'Passing tests');
+metric(fmt(total(packages, 'lines')), 'Lines measured');
+metric(fmt(total(packages, 'missed')), 'Lines missed');
+byId('note').textContent = fmt(packages.length) + ' packages · ' + fmt(files.length) + ' source files';
+byId('baseline').hidden = !('previous' in packages[0] || 'previous' in files[0]);
+byId('mismatch').hidden = !packages.some(row => row.warn);
+let fileMode = false, key = 'missed', sign = -1, limit = 100;
+
+function selectMode(showFiles, query = '') {
+    fileMode = showFiles;
+    key = 'missed';
+    sign = -1;
+    byId('packages').setAttribute('aria-pressed', String(!fileMode));
+    byId('files').setAttribute('aria-pressed', String(fileMode));
+    byId('search').value = query;
+    byId('search').placeholder = fileMode ? 'Filter by path or package' : 'Filter by package';
+    byId('filter').value = '101';
+    resetLimit();
+}
+
+function resetLimit() {
+    limit = 100;
+    render();
+}
+
+function compare(a, b) {
+    if (a[key] == null) return b[key] == null ? 0 : 1;
+    if (b[key] == null) return -1;
+    const order = key === 'name' ? a.name.localeCompare(b.name) : a[key] - b[key];
+    return sign * order || a.name.localeCompare(b.name);
+}
+
+function render() {
+    const data = fileMode ? files : packages;
+    const history = 'previous' in data[0];
+    const headers = [[fileMode ? 'Source file' : 'Package', 'name'], ['Coverage', 'coverage'],
+                     ['Missed', 'missed'], ['Lines', 'lines'], ['Covered', 'hits']];
+    if (!fileMode) headers.push(['Passed', 'tests']);
+    if (history) headers.push(['Earlier', 'previous'], ['Change (pp)', 'delta']);
+    byId('titles').replaceChildren();
+    for (const [title, field] of headers) {
+        const th = elem(byId('titles'), 'th');
+        th.scope = 'col';
+        if (key === field) th.setAttribute('aria-sort', sign < 0 ? 'descending' : 'ascending');
+        elem(th, 'button', title).onclick = () => {
+            sign = key === field ? -sign : ['name', 'coverage', 'delta'].includes(field) ? 1 : -1;
+            key = field;
+            resetLimit();
+            byId('titles').querySelector('[aria-sort] button').focus();
+        };
+    }
+    const term = byId('search').value.trim().toLowerCase();
+    const threshold = Number(byId('filter').value);
+    const rows = data.filter(r => r.name.toLowerCase().includes(term) && r.coverage < threshold);
+    rows.sort(compare);
+    const unit = fileMode ? 'file' : 'package';
+    byId('count').textContent = fmt(rows.length) + ' ' + unit + (rows.length === 1 ? '' : 's') +
+        ' · ' + fmt(total(rows, 'missed')) + ' lines missed';
+    byId('help').textContent = fileMode ?
+        (revision ? 'Select a file to open its source on GitHub.' : 'Select a column heading to sort.') :
+        'Select a package to see its files.';
+    byId('list').replaceChildren();
+    if (!rows.length) elem(elem(byId('list'), 'tr'), 'td', 'No matches. Clear the filters.').colSpan = headers.length;
+    for (const row of rows.slice(0, limit)) {
+        const tr = elem(byId('list'), 'tr');
+        const first = elem(tr, 'td');
+        if (fileMode) {
+            const path = row.name.slice(row.package.length + 1);
+            if (revision) elem(first, 'a', path).href = links[row.package] + path.split('/').map(encodeURIComponent).join('/');
+            else first.textContent = path;
+            elem(first, 'small', row.package);
+        } else {
+            elem(first, 'button', row.name).onclick = () => {
+                selectMode(true, row.name + '/');
+                byId('files').focus();
+            };
+            const labels = [row.opt ? 'Optimized' : '', row.warn ? 'Profile mismatch' : ''].filter(Boolean);
+            if (labels.length) elem(first, 'small', labels.join(' · '));
+        }
+        const cell = elem(tr, 'td');
+        cell.className = 'percent';
+        const meter = elem(cell, 'span');
+        meter.className = 'track';
+        elem(meter, 'i').style.width = row.coverage + '%';
+        elem(cell, 'b', pct(row.coverage));
+        for (const field of ['missed', 'lines', 'hits']) elem(tr, 'td', fmt(row[field]));
+        if (!fileMode) elem(tr, 'td', fmt(row.tests));
+        if (history) {
+            elem(tr, 'td', row.previous == null ? '—' : pct(row.previous));
+            const d = row.delta;
+            const label = d == null ? 'New' : Math.abs(d) < .005 ? '0.00' : (d > 0 ? '+' : '') + d.toFixed(2);
+            const td = elem(tr, 'td', label);
+            if (Math.abs(d) >= .005) td.className = d > 0 ? 'pos' : 'neg';
+        }
+    }
+    byId('more').hidden = rows.length <= limit;
+    if (rows.length > limit) byId('more').textContent = 'Show ' + Math.min(100, rows.length - limit) + ' more';
+}
+byId('more').onclick = () => { limit += 100; render(); };
+byId('search').oninput = resetLimit;
+byId('filter').onchange = resetLimit;
+byId('clear').onclick = () => selectMode(false);
+byId('packages').onclick = () => selectMode(false);
+byId('files').onclick = () => selectMode(true);
+selectMode(false);
+</script>
+</html>

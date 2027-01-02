@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Measure Rust source coverage for selected workspace packages.
 
-    python3 scripts/check_coverage.py oxideav-g711 oxideplay > coverage.csv
+    python3 scripts/check_coverage.py --files files.csv oxideav-g711 oxideplay > coverage.csv
+    python3 scripts/coverage_report.py coverage.csv files.csv -o coverage.html
     python3 scripts/check_coverage.py --files files.csv --html target/html oxideplay
     python3 scripts/check_coverage.py --lcov target/lcov --fail-under 85 oxideav-g711
     python3 scripts/check_coverage.py --baseline coverage.csv --max-drop 0.5 oxideplay
