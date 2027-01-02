@@ -24,6 +24,14 @@ pub(super) struct Args {
     /// --count-packets. Use --max-packets to bound a live scan.
     #[arg(long)]
     show_packets: bool,
+    /// Only list packets flagged as keyframes. Counts and decoding still
+    /// include all packets of the selected streams.
+    #[arg(long, requires = "show_packets")]
+    keyframes_only: bool,
+    /// Report and decode only these container stream numbers. Repeat or
+    /// separate with commas. The packet budget still applies to the input.
+    #[arg(long, value_name = "INDEX", value_delimiter = ',')]
+    select_stream: Vec<u32>,
     /// Stop after N packets across all streams. Implies --count-packets.
     /// Useful for live inputs. Decoders drain buffered output at the limit.
     #[arg(long, value_name="N", value_parser=clap::value_parser!(u64).range(1..))]
@@ -40,6 +48,10 @@ pub(super) struct Args {
 impl Args {
     pub(super) fn scans_packets(&self) -> bool {
         self.decode || self.counting()
+    }
+
+    fn selects(&self, index: u32) -> bool {
+        self.select_stream.is_empty() || self.select_stream.contains(&index)
     }
 
     fn counting(&self) -> bool {
@@ -62,6 +74,11 @@ impl Args {
             };
             let (index, kv) = arg.split_once(':').ok_or_else(syntax)?;
             let index = index.parse::<u32>().map_err(|_| syntax())?;
+            if !self.selects(index) {
+                return Err(Error::invalid(format!(
+                    "--decoder-option: stream #{index} is outside --select-stream"
+                )));
+            }
             let (key, value) = kv.split_once('=').ok_or_else(syntax)?;
             let key = key.trim();
             if key.is_empty() {
@@ -106,12 +123,19 @@ impl Args {
         let mut demuxer = hls_input::opening(input, || {
             reg.containers.open_demuxer(&format, file, &reg.codecs)
         })?;
+        for index in &self.select_stream {
+            if !demuxer.streams().iter().any(|s| s.index == *index) {
+                return Err(Error::invalid(format!(
+                    "--select-stream: no stream #{index}"
+                )));
+            }
+        }
         let overrides = self.overrides(reg, &*demuxer)?;
         let header = Header::new(input, &*demuxer);
         let mut report = if self.json {
-            Some(header.json())
+            Some(header.json(self))
         } else {
-            header.print();
+            header.print(self);
             None
         };
         // Stream the packet array before the summary, which only
@@ -121,19 +145,21 @@ impl Args {
             output.write_all(br#"{"packets":["#)?;
         }
         if self.scans_packets() {
+            let mut first = true;
             let scan = Scan::read(
                 &mut *demuxer,
                 reg,
                 self.decode.then_some(prefs),
                 threads,
                 &overrides,
-                self.max_packets,
+                self,
                 |index, pkt| {
-                    if self.show_packets {
+                    if self.show_packets && (!self.keyframes_only || pkt.is_keyframe()) {
                         if self.json {
-                            write_packet(&mut output, index, pkt, true)?;
+                            write_json_packet(&mut output, index, pkt, first)?;
+                            first = false;
                         } else {
-                            write_packet(&mut std::io::stdout().lock(), index, pkt, false)?;
+                            write_text_packet(&mut std::io::stdout().lock(), index, pkt)?;
                         }
                     }
                     Ok(())
@@ -195,40 +221,43 @@ struct PacketTimeBase {
     num: i64,
 }
 
-fn write_packet(
+fn write_json_packet(
     mut out: impl Write,
     index: u64,
     pkt: &SharedPacket,
-    json: bool,
+    first: bool,
 ) -> std::io::Result<()> {
     let flags = pkt.flags;
     let tb = pkt.time_base;
-    if json {
-        if index != 0 {
-            out.write_all(b",")?;
-        }
-        serde_json::to_writer(
-            out,
-            &PacketRecord {
-                corrupt: flags.corrupt,
-                discard: flags.discard,
-                dts: pkt.dts,
-                duration: pkt.duration,
-                header: flags.header,
-                index,
-                keyframe: flags.keyframe,
-                pts: pkt.pts,
-                size_bytes: pkt.data.len(),
-                stream_index: pkt.stream_index,
-                time_base: PacketTimeBase {
-                    den: tb.den(),
-                    num: tb.num(),
-                },
-                unit_boundary: flags.unit_boundary,
-            },
-        )?;
-        return Ok(());
+    if !first {
+        out.write_all(b",")?;
     }
+    serde_json::to_writer(
+        out,
+        &PacketRecord {
+            corrupt: flags.corrupt,
+            discard: flags.discard,
+            dts: pkt.dts,
+            duration: pkt.duration,
+            header: flags.header,
+            index,
+            keyframe: flags.keyframe,
+            pts: pkt.pts,
+            size_bytes: pkt.data.len(),
+            stream_index: pkt.stream_index,
+            time_base: PacketTimeBase {
+                den: tb.den(),
+                num: tb.num(),
+            },
+            unit_boundary: flags.unit_boundary,
+        },
+    )?;
+    Ok(())
+}
+
+fn write_text_packet(mut out: impl Write, index: u64, pkt: &SharedPacket) -> std::io::Result<()> {
+    let flags = pkt.flags;
+    let tb = pkt.time_base;
     write!(
         out,
         "Packet #{index} stream #{} time_base={}/{}",
@@ -316,11 +345,12 @@ impl<'a> Header<'a> {
         }
     }
 
-    fn json(&self) -> Value {
+    fn json(&self, args: &Args) -> Value {
         let streams = self
             .demuxer
             .streams()
             .iter()
+            .filter(|s| args.selects(s.index))
             .map(|s| {
                 let p = &s.params;
                 let tb = s.time_base.as_rational();
@@ -372,7 +402,7 @@ impl<'a> Header<'a> {
         })
     }
 
-    fn print(&self) {
+    fn print(&self, args: &Args) {
         let demuxer = self.demuxer;
         let input = self.input;
         let md = &self.metadata;
@@ -431,7 +461,7 @@ impl<'a> Header<'a> {
         }
 
         // Stream details.
-        for s in demuxer.streams() {
+        for s in demuxer.streams().iter().filter(|s| args.selects(s.index)) {
             let p = &s.params;
             print!(
                 "  Stream #{} [{:?}]  codec={}  time_base={}",
@@ -582,13 +612,15 @@ impl Scan {
         decode: Option<&CodecPreferences>,
         threads: usize,
         overrides: &HashMap<u32, CodecParameters>,
-        limit: Option<u64>,
+        args: &Args,
         mut observe: impl FnMut(u64, &SharedPacket) -> std::io::Result<()>,
     ) -> Result<Self> {
+        let limit = args.max_packets;
         let budget = budget_from_threads(threads);
         let mut streams: Vec<_> = demuxer
             .streams()
             .iter()
+            .filter(|s| args.selects(s.index))
             .map(|s| {
                 let decoded = decode
                     .filter(|_| matches!(s.params.media_type, MediaType::Audio | MediaType::Video))
@@ -634,8 +666,13 @@ impl Scan {
                 Err(e) if e.is_eof() => break None,
                 Err(e) => break Some(e.to_string()),
             };
-            observe(packets_read, &pkt)?;
+            // Keep the absolute demux index, including skipped packets.
+            let index = packets_read;
             packets_read += 1;
+            if !args.selects(pkt.stream_index) {
+                continue;
+            }
+            observe(index, &pkt)?;
             // The common case has zero-based, contiguous stream ids.
             // Retain the index lookup for sparse or reordered streams.
             let slot = pkt.stream_index as usize;
@@ -889,7 +926,7 @@ mod packet_output_tests {
             pkt.flags.header = true;
             pkt.flags.discard = true;
             for index in 0..n {
-                write_packet(&mut bytes, index, &pkt, true).unwrap();
+                write_json_packet(&mut bytes, index, &pkt, index == 0).unwrap();
             }
             let summary = json!({"input":"a\"b","demux_error":"line\nbreak"});
             finish_packet_report(&mut bytes, &summary).unwrap();

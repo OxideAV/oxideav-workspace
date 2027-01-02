@@ -367,3 +367,103 @@ fn show_packets_streams_one_json_document_with_matching_totals() {
     assert_eq!(text.stdout.matches("Packet #").count(), 2);
     assert!(text.stdout.contains("Packet #0 stream #0 time_base="));
 }
+
+#[test]
+fn probe_preserves_demux_indices_and_global_budget_across_stream_filters() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/h264_64x48_two_flac.mkv"
+    );
+    let full = json_probe(&[
+        "probe",
+        path,
+        "--json",
+        "--show-packets",
+        "--max-packets",
+        "15",
+    ]);
+    let all = full["packets"].as_array().unwrap();
+    let skipped = all[0]["stream_index"].as_u64().unwrap();
+    let selected = (0..3).filter(|i| *i != skipped).collect::<Vec<_>>();
+    let nums = format!("{},{}", selected[1], selected[0]);
+    let probe = json_probe(&[
+        "--no-hwaccel",
+        "probe",
+        path,
+        "--json",
+        "--decode",
+        "--show-packets",
+        "--select-stream",
+        &nums,
+        "--select-stream",
+        &selected[0].to_string(),
+        "--max-packets",
+        "15",
+    ]);
+    let expected: Vec<_> = all
+        .iter()
+        .filter(|p| p["stream_index"] != skipped)
+        .cloned()
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(probe["packets"].as_array().unwrap(), &expected);
+    assert_eq!(probe["scan"], full["scan"]);
+    assert_eq!(probe["duration_us"], full["duration_us"]);
+    let streams = probe["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 2);
+    for (stream, index) in streams.iter().zip(selected) {
+        assert_eq!(stream["index"], index);
+        assert!(stream["decoded"].is_object());
+        assert_eq!(
+            stream["packets"],
+            full["streams"][index as usize]["packets"]
+        );
+    }
+    let none = json_probe(&[
+        "probe",
+        path,
+        "--json",
+        "--select-stream",
+        &nums,
+        "--show-packets",
+        "--max-packets",
+        "1",
+    ]);
+    assert_eq!(none["packets"], serde_json::json!([]));
+    let failed = oxideav(&["probe", path, "--json", "--select-stream", "8"]);
+    assert!(!failed.ok && failed.stdout.is_empty() && failed.stderr.contains("no stream #8"));
+    let bad = oxideav(&[
+        "probe",
+        path,
+        "--decode",
+        "--select-stream",
+        "1",
+        "--decoder-option",
+        "0:unknown=1",
+    ]);
+    assert!(!bad.ok && bad.stderr.contains("outside --select-stream"));
+    let text = oxideav(&["probe", path, "--select-stream", "1", "--show-packets"]);
+    assert!(
+        text.ok
+            && text.stdout.contains("Stream #1")
+            && !text.stdout.contains("Stream #0")
+            && !text.stdout.contains("stream #2")
+    );
+}
+
+#[test]
+fn keyframe_listing_keeps_interframes_in_summary() {
+    let path = spliced("h264_resize_64x48_96x64.h264");
+    let doc = json_probe(&[
+        "probe",
+        &path,
+        "--json",
+        "--show-packets",
+        "--keyframes-only",
+    ]);
+    let listed = doc["packets"].as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|p| p["keyframe"] == true));
+    assert_eq!(doc["streams"][0]["packets"]["count"], 12);
+    assert!(!oxideav(&["probe", &path, "--keyframes-only"]).ok);
+}

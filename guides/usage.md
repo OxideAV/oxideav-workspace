@@ -238,6 +238,10 @@ attached picture descriptions and streams. Unknown values are `null`.
 The container duration is in microseconds. Each stream has a rational
 `time_base` in seconds per tick for its timestamps and duration.
 
+- `--select-stream 2` restricts stream headers, packet listings, counts
+  and decoding to stream 2. Repeat the flag or list numbers with commas.
+  The file metadata, original packet indices and input-wide packet limit
+  stay the same. Unknown stream numbers fail before output starts.
 - `--count-packets` reads to the end and reports packet count, flagged
   keyframes and payload bytes per stream. It can run without a decoder.
 - `--show-packets` lists individual packets in demux order and includes
@@ -245,6 +249,8 @@ The container duration is in microseconds. Each stream has a rational
   entry has its own `time_base`, `pts`, `dts` and `duration` in ticks,
   a zero-based index, stream index, flags and payload size. No payload
   bytes are printed. Pair it with `--max-packets` for a live feed.
+- `--show-packets --keyframes-only` lists packets marked as keyframes.
+  The counts and decoder still see all selected packets.
 - `--max-packets 100` counts up to 100 packets across all streams.
   Combine it with `--decode` to drain decoded frames for that prefix.
   In JSON, `scan.packets_read` is the total scanned. `scan.stop_reason`
