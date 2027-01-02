@@ -217,8 +217,8 @@ $ oxideav bench --all --width 1280 --height 720 --side encode
 
 `oxideav` and `oxideplay` normally fetch one segment ahead per track.
 Use `--hls-read-ahead 0` for on-demand reads or choose up to 32 segments.
-Plain `probe` and `oxideplay --dry-run` skip prefetch. A packet count
-or decode scan uses the selected read-ahead depth. For a live playlist,
+Plain `probe` and `oxideplay --dry-run` skip prefetch. With
+`probe --max-packets`, prefetch is off unless you request it explicitly. For a live playlist,
 `--hls-live-timeout 15` gives up after 15 seconds without an update.
 The default is 60 seconds.
 
@@ -231,6 +231,11 @@ The container duration is in microseconds. Each stream has a rational
 
 - `--count-packets` reads to the end and reports packet count, flagged
   keyframes and payload bytes per stream. It can run without a decoder.
+- `--max-packets 100` counts up to 100 packets across all streams.
+  Combine it with `--decode` to drain decoded frames for that prefix.
+  In JSON, `scan.packets_read` is the total scanned. `scan.stop_reason`
+  is `limit`, `eof` or `demux_error`. At the limit the probe makes no
+  extra read to test for EOF, even if the last packet ends the file.
 - `--decode` reports the decoded frame count, first output format and
   format changes for each audio and video stream. A change includes
   the zero-based frame index, PTS in ticks when known and new shape.

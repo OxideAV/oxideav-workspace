@@ -13,13 +13,17 @@ use std::io::Write;
 pub(super) struct Args {
     /// Local path, file:// or HTTP(S) URL. For HLS, inspect the presentation.
     input: String,
-    /// Decode audio and video to the end. Report frame counts, initial
+    /// Decode audio and video up to the scan limit or EOF. Report frame counts, initial
     /// output formats and changes with the frame index and PTS.
     #[arg(long)]
     decode: bool,
     /// Scan all streams for packet counts, keyframe flags and payload sizes.
     #[arg(long)]
     count_packets: bool,
+    /// Stop after N packets across all streams. Implies --count-packets.
+    /// Useful for live inputs. Decoders drain buffered output at the limit.
+    #[arg(long, value_name="N", value_parser=clap::value_parser!(u64).range(1..))]
+    pub(super) max_packets: Option<u64>,
     /// Set a decoder option on the given stream index. Repeat for
     /// multiple keys. See `oxideav info <codec>` for supported names.
     #[arg(long, requires = "decode", value_name = "INDEX:KEY=VALUE")]
@@ -31,7 +35,11 @@ pub(super) struct Args {
 
 impl Args {
     pub(super) fn scans_packets(&self) -> bool {
-        self.decode || self.count_packets
+        self.decode || self.counting()
+    }
+
+    fn counting(&self) -> bool {
+        self.count_packets || self.max_packets.is_some()
     }
 
     // Keep header reporting independent of override values. Clone only
@@ -109,11 +117,12 @@ impl Args {
                 self.decode.then_some(prefs),
                 threads,
                 &overrides,
+                self.max_packets,
             );
             if let Some(doc) = report.as_mut() {
-                scan.append(doc, self.count_packets);
+                scan.append(doc, self.counting());
             } else {
-                scan.print(self.count_packets, self.decode);
+                scan.print(self.counting(), self.decode);
             }
         }
         if let Some(doc) = report {
@@ -337,6 +346,8 @@ impl<'a> Header<'a> {
 
 struct Scan {
     streams: Vec<StreamScan>,
+    packets_read: u64,
+    limit: Option<u64>,
     error: Option<String>,
 }
 
@@ -444,6 +455,7 @@ impl Scan {
         decode: Option<&CodecPreferences>,
         threads: usize,
         overrides: &HashMap<u32, CodecParameters>,
+        limit: Option<u64>,
     ) -> Self {
         let budget = budget_from_threads(threads);
         let mut streams: Vec<_> = demuxer
@@ -480,7 +492,13 @@ impl Scan {
             })
             .collect();
 
+        let mut packets_read = 0;
         let error = loop {
+            // Do not look one packet past the limit to infer EOF. A
+            // live demuxer could wait indefinitely for that next packet.
+            if Some(packets_read) == limit {
+                break None;
+            }
             // Counting only can use the demuxer's shared packet view,
             // avoiding a copy of each compressed payload.
             let pkt = match demuxer.next_shared_packet() {
@@ -488,7 +506,18 @@ impl Scan {
                 Err(e) if e.is_eof() => break None,
                 Err(e) => break Some(e.to_string()),
             };
-            let Some(s) = streams.iter_mut().find(|s| s.index == pkt.stream_index) else {
+            packets_read += 1;
+            // The common case has zero-based, contiguous stream ids.
+            // Retain the index lookup for sparse or reordered streams.
+            let slot = pkt.stream_index as usize;
+            let s = if streams
+                .get(slot)
+                .is_some_and(|s| s.index == pkt.stream_index)
+            {
+                &mut streams[slot]
+            } else if let Some(s) = streams.iter_mut().find(|s| s.index == pkt.stream_index) {
+                s
+            } else {
                 continue;
             };
             s.packets += 1;
@@ -514,11 +543,27 @@ impl Scan {
                 d.decoder = None;
             }
         }
-        Self { streams, error }
+        Self {
+            streams,
+            error,
+            packets_read,
+            limit,
+        }
     }
 
     fn append(&self, doc: &mut Value, count: bool) {
         doc["demux_error"] = json!(self.error);
+        if let Some(limit) = self.limit {
+            let reason = if self.error.is_some() {
+                "demux_error"
+            } else if self.packets_read == limit {
+                "limit"
+            } else {
+                "eof"
+            };
+            doc["scan"] =
+                json!({"max_packets":limit,"packets_read":self.packets_read,"stop_reason":reason});
+        }
         for (stream, s) in doc["streams"]
             .as_array_mut()
             .unwrap()
@@ -539,6 +584,18 @@ impl Scan {
         if let Some(e) = &self.error {
             let action = if decode { "Decode" } else { "Scan" };
             println!("{action} stopped: demuxer error: {e}");
+        }
+        if let Some(limit) = self.limit
+            && self.error.is_none()
+        {
+            if self.packets_read == limit {
+                println!("Packet limit reached ({limit})");
+            } else {
+                println!(
+                    "End of input after {} packets (limit {limit})",
+                    self.packets_read
+                );
+            }
         }
         if count {
             println!("Packets:");

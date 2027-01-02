@@ -25,9 +25,10 @@ pub struct HlsArgs {
     hls_honor_start: bool,
 
     /// Number of HLS segments to fetch ahead per track (0 disables
-    /// prefetch). Header-only probes always fetch on demand.
-    #[arg(long, global = true, help_heading = "HLS inputs", value_name = "SEGMENTS", default_value_t = 1, value_parser = clap::value_parser!(u8).range(0..=32))]
-    hls_read_ahead: u8,
+    /// prefetch). Defaults to one segment during playback and long scans.
+    /// Header-only probes always fetch on demand.
+    #[arg(long, global = true, help_heading = "HLS inputs", value_name = "SEGMENTS", value_parser = clap::value_parser!(u8).range(0..=32))]
+    pub(super) hls_read_ahead: Option<u8>,
 
     /// Stop waiting after this many seconds without a live playlist update.
     #[arg(long, global = true, help_heading = "HLS inputs", value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
@@ -44,7 +45,7 @@ impl HlsArgs {
             .with_selector(selector)
             .with_languages(self.hls_audio_language.clone())
             .with_honor_start(self.hls_honor_start)
-            .with_read_ahead_segments(usize::from(self.hls_read_ahead))
+            .with_read_ahead_segments(usize::from(self.hls_read_ahead.unwrap_or(1)))
             .with_live_stall_timeout(std::time::Duration::from_secs(self.hls_live_timeout.into()))
     }
 }

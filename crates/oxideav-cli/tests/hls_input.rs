@@ -360,3 +360,27 @@ fn probe_json_counts_hls_media_without_using_playlist_size() {
         assert!(s["packets"]["size_bytes"].as_u64().unwrap() > 0);
     }
 }
+
+#[test]
+fn packet_budget_spans_tracks_and_avoids_unused_segments() {
+    let server = FixtureServer::start(fixtures());
+    let uri = server.url("/plain/ts/media.m3u8");
+    let r = oxideav(&["probe", &uri, "--json", "--max-packets", "3"]);
+    assert!(r.ok, "{}", r.stderr);
+    let doc: serde_json::Value = serde_json::from_str(&r.stdout).unwrap();
+    assert_eq!(doc["scan"]["stop_reason"], "limit");
+    let streams = doc["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 2);
+    let total: u64 = streams
+        .iter()
+        .map(|s| s["packets"]["count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(total, 3);
+    let segments: Vec<_> = server
+        .seen()
+        .into_iter()
+        .map(|r| r.path)
+        .filter(|p| p.ends_with(".ts"))
+        .collect();
+    assert_eq!(segments, ["/plain/ts/s0.ts"]);
+}

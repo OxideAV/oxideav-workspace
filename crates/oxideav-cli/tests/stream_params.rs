@@ -295,3 +295,42 @@ fn probe_json_combined_scan_preserves_time_units_and_frame_indices() {
     assert_eq!(change.get("pts"), Some(&serde_json::Value::Null));
     assert_eq!(change["shape"]["width"], 96);
 }
+
+#[test]
+fn packet_budget_stops_at_limit_without_looking_ahead() {
+    let path = spliced("h264_resize_64x48_96x64.h264");
+    for (budget, count, reason) in [("1", 1, "limit"), ("12", 12, "limit"), ("13", 12, "eof")] {
+        let doc = json_probe(&["probe", "--json", "--max-packets", budget, &path]);
+        assert_eq!(doc["scan"]["packets_read"], count);
+        assert_eq!(doc["scan"]["max_packets"], budget.parse::<u64>().unwrap());
+        assert_eq!(doc["scan"]["stop_reason"], reason);
+        assert_eq!(doc["streams"][0]["packets"]["count"], count);
+        assert!(doc["demux_error"].is_null());
+    }
+    let text = oxideav(&["probe", "--max-packets", "1", &path]);
+    assert!(text.ok && text.stdout.contains("Packet limit reached (1)"));
+    let text = oxideav(&["probe", "--max-packets", "13", &path]);
+    assert!(text.ok && text.stdout.contains("End of input after 12 packets"));
+    assert!(!oxideav(&["probe", "--max-packets", "0", &path]).ok);
+}
+
+#[test]
+fn capped_decode_drains_only_the_selected_packets() {
+    let path = spliced("mp3_rate_44100_32000.mka");
+    let doc = json_probe(&[
+        "--no-hwaccel",
+        "probe",
+        "--json",
+        "--max-packets",
+        "4",
+        "--decode",
+        &path,
+    ]);
+    assert_eq!(doc["scan"]["stop_reason"], "limit");
+    assert_eq!(doc["streams"][0]["packets"]["count"], 4);
+    assert_eq!(doc["streams"][0]["decoded"]["frames"], 4);
+    assert_eq!(
+        doc["streams"][0]["decoded"]["changes"],
+        serde_json::json!([])
+    );
+}

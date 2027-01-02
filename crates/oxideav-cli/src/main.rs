@@ -318,7 +318,10 @@ fn main() -> ExitCode {
     // and the decodable codecs, for every command that opens an input.
     let subtitles = (!cli.hls_subtitle_language.is_empty()).then_some(cli.hls_subtitle_language);
     let mut options = cli.hls.options().with_subtitle_languages(subtitles);
-    if matches!(&cli.command, Command::Probe(args) if !args.scans_packets()) {
+    if let Command::Probe(args) = &cli.command
+        && (!args.scans_packets()
+            || (args.max_packets.is_some() && cli.hls.hls_read_ahead.is_none()))
+    {
         options = options.with_read_ahead_segments(0);
     }
     hls_input::install(&mut registries, options);
