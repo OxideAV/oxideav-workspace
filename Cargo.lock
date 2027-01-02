@@ -2746,6 +2746,7 @@ dependencies = [
  "log",
  "oxideav",
  "oxideav-basic",
+ "oxideav-bitstream",
  "oxideav-cli-convert",
  "oxideav-core",
  "oxideav-hls",

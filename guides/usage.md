@@ -250,6 +250,14 @@ The container duration is in microseconds. Each stream has a rational
   entry has its own `time_base`, `pts`, `dts` and `duration` in ticks,
   a zero-based index, stream index, flags and payload size. No payload
   bytes are printed. Pair it with `--max-packets` for a live feed.
+- `--show-packets --show-nals` inspects H.264, HEVC and VVC without
+  decoding. In each packet's `nal_units` array, `offset` points to the
+  NAL header within the packet and `size_bytes` excludes the prefix.
+  For SEI messages, `rbsp_offset` counts from the unescaped data after
+  the NAL header and `size_bytes` counts payload bytes. The probe uses
+  the stream's configured length width or scans for Annex B start codes.
+  It reports framing errors inline and does not join split units across
+  packet boundaries. Other codecs omit `nal_units`.
 - `--show-packets --keyframes-only` lists packets marked as keyframes.
   The counts and decoder still see all selected packets.
 - `--max-packets 100` counts up to 100 packets across all streams.

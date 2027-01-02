@@ -1,5 +1,7 @@
 //! Container inspection and optional one-pass packet and frame statistics.
 
+mod nals;
+
 use super::{detect_input_format, hls_input};
 use oxideav::core::{CodecParameters, Error, SharedPacket};
 use oxideav::core::{Demuxer, MediaType, Result, TimeBase};
@@ -24,6 +26,10 @@ pub(super) struct Args {
     /// --count-packets. Use --max-packets to bound a live scan.
     #[arg(long)]
     show_packets: bool,
+    /// List H.264, HEVC and VVC NAL headers and SEI types and sizes
+    /// within each packet. Requires --show-packets.
+    #[arg(long, requires = "show_packets")]
+    show_nals: bool,
     /// Only list packets flagged as keyframes. Counts and decoding still
     /// include all packets of the selected streams.
     #[arg(long, requires = "show_packets")]
@@ -153,13 +159,26 @@ impl Args {
                 threads,
                 &overrides,
                 self,
-                |index, pkt| {
+                |index, pkt, demuxer| {
                     if self.show_packets && (!self.keyframes_only || pkt.is_keyframe()) {
+                        let units = if self.show_nals {
+                            demuxer
+                                .streams()
+                                .iter()
+                                .find(|s| s.index == pkt.stream_index)
+                                .and_then(|s| nals::Units::new(&s.params, &pkt.data))
+                        } else {
+                            None
+                        };
                         if self.json {
-                            write_json_packet(&mut output, index, pkt, first)?;
+                            write_json_packet(&mut output, index, pkt, first, units.as_ref())?;
                             first = false;
                         } else {
-                            write_text_packet(&mut std::io::stdout().lock(), index, pkt)?;
+                            let mut stdout = std::io::stdout().lock();
+                            write_text_packet(&mut stdout, index, pkt)?;
+                            if let Some(units) = units {
+                                units.print(&mut stdout)?;
+                            }
                         }
                     }
                     Ok(())
@@ -200,7 +219,7 @@ fn finish_packet_report(mut out: impl Write, doc: &Value) -> std::io::Result<()>
 // Serialize from the stack. Building a JSON value here allocates an
 // object, its keys and a nested time base for every packet.
 #[derive(serde::Serialize)]
-struct PacketRecord {
+struct PacketRecord<'a> {
     corrupt: bool,
     discard: bool,
     dts: Option<i64>,
@@ -208,6 +227,8 @@ struct PacketRecord {
     header: bool,
     index: u64,
     keyframe: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nal_units: Option<&'a nals::Units<'a>>,
     pts: Option<i64>,
     size_bytes: usize,
     stream_index: u32,
@@ -226,6 +247,7 @@ fn write_json_packet(
     index: u64,
     pkt: &SharedPacket,
     first: bool,
+    nal_units: Option<&nals::Units<'_>>,
 ) -> std::io::Result<()> {
     let flags = pkt.flags;
     let tb = pkt.time_base;
@@ -242,6 +264,7 @@ fn write_json_packet(
             header: flags.header,
             index,
             keyframe: flags.keyframe,
+            nal_units,
             pts: pkt.pts,
             size_bytes: pkt.data.len(),
             stream_index: pkt.stream_index,
@@ -613,7 +636,7 @@ impl Scan {
         threads: usize,
         overrides: &HashMap<u32, CodecParameters>,
         args: &Args,
-        mut observe: impl FnMut(u64, &SharedPacket) -> std::io::Result<()>,
+        mut observe: impl FnMut(u64, &SharedPacket, &dyn Demuxer) -> std::io::Result<()>,
     ) -> Result<Self> {
         let limit = args.max_packets;
         let budget = budget_from_threads(threads);
@@ -672,7 +695,7 @@ impl Scan {
             if !args.selects(pkt.stream_index) {
                 continue;
             }
-            observe(index, &pkt)?;
+            observe(index, &pkt, demuxer)?;
             // The common case has zero-based, contiguous stream ids.
             // Retain the index lookup for sparse or reordered streams.
             let slot = pkt.stream_index as usize;
@@ -926,7 +949,7 @@ mod packet_output_tests {
             pkt.flags.header = true;
             pkt.flags.discard = true;
             for index in 0..n {
-                write_json_packet(&mut bytes, index, &pkt, index == 0).unwrap();
+                write_json_packet(&mut bytes, index, &pkt, index == 0, None).unwrap();
             }
             let summary = json!({"input":"a\"b","demux_error":"line\nbreak"});
             finish_packet_report(&mut bytes, &summary).unwrap();

@@ -467,3 +467,90 @@ fn keyframe_listing_keeps_interframes_in_summary() {
     assert_eq!(doc["streams"][0]["packets"]["count"], 12);
     assert!(!oxideav(&["probe", &path, "--keyframes-only"]).ok);
 }
+
+#[test]
+fn probe_lists_matching_nal_and_sei_headers_in_mp4_and_matroska() {
+    let mut expected = None;
+    for ext in ["mp4", "mkv"] {
+        let path = format!(
+            "{}/tests/fixtures/h264_testsrc_128x96_25f.{ext}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let doc = json_probe(&[
+            "--no-hwaccel",
+            "probe",
+            &path,
+            "--json",
+            "--show-packets",
+            "--show-nals",
+            "--max-packets",
+            "3",
+        ]);
+        let packets = doc["packets"].as_array().unwrap();
+        assert_eq!(packets.len(), 3);
+        let units = &packets[0]["nal_units"];
+        assert_eq!(units[0]["offset"], 4);
+        assert_eq!(units[0]["nal_unit_type"], 6);
+        assert_eq!(
+            units[0]["sei"][0],
+            serde_json::json!({"payload_type":5,"rbsp_offset":0,"size_bytes":666})
+        );
+        assert_eq!(units[1]["nal_unit_type"], 5);
+        assert_eq!(units[1]["vcl"], true);
+        for packet in packets {
+            let mut offset = 0u64;
+            for unit in packet["nal_units"].as_array().unwrap() {
+                assert_eq!(unit["offset"], offset + 4);
+                offset += 4 + unit["size_bytes"].as_u64().unwrap();
+            }
+            assert_eq!(packet["size_bytes"], offset);
+        }
+        if let Some(other) = expected.replace(units.clone()) {
+            assert_eq!(other, *units);
+        }
+    }
+}
+
+#[test]
+fn nal_inspection_is_opt_in_and_skips_audio_packets() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/h264_64x48_two_flac.mkv"
+    );
+    let mut args = vec![
+        "probe",
+        path,
+        "--show-packets",
+        "--max-packets",
+        "15",
+        "--json",
+    ];
+    let before = json_probe(&args);
+    args.push("--show-nals");
+    let mut after = json_probe(&args);
+    let mut video = 0;
+    for packet in after["packets"].as_array_mut().unwrap() {
+        let has_units = packet
+            .as_object_mut()
+            .unwrap()
+            .remove("nal_units")
+            .is_some();
+        assert_eq!(has_units, packet["stream_index"] == 0);
+        video += usize::from(has_units);
+    }
+    assert!((1..15).contains(&video));
+    assert_eq!(after, before);
+    let text = oxideav(&[
+        "probe",
+        path,
+        "--show-packets",
+        "--keyframes-only",
+        "--show-nals",
+        "--max-packets",
+        "15",
+    ]);
+    assert!(text.ok, "{}", text.stderr);
+    assert!(text.stdout.contains("NAL offset=4"));
+    assert!(text.stdout.contains("SEI payload_type=5"));
+    assert!(!oxideav(&["probe", path, "--show-nals"]).ok);
+}
