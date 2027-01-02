@@ -87,7 +87,7 @@ impl PlaybackPlan {
 /// is dropped with a note instead of failing the other track.
 pub(super) fn plan_playback(
     streams: Option<&[oxideav_core::StreamInfo]>,
-    codecs: &oxideav_core::CodecRegistry,
+    codecs: Option<&oxideav_core::CodecRegistry>,
     want_audio: bool,
     want_video: bool,
     tracks: &TrackSelection,
@@ -106,6 +106,8 @@ pub(super) fn plan_playback(
             blind: true,
         });
     };
+    // Frame sources have already decoded their output.
+    let playable = |codec: &oxideav_core::CodecId| codecs.is_none_or(|reg| reg.has_decoder(codec));
     let mut plan = PlaybackPlan::default();
     let mut missing: Vec<String> = Vec::new();
     for (kind, wanted, requested, slot) in [
@@ -136,7 +138,7 @@ pub(super) fn plan_playback(
                 oxideav_core::Error::invalid(format!("no {kind:?} stream #{index} (see --dry-run)"))
             })?;
             let codec = &pool[ordinal].params.codec_id;
-            if !codecs.has_decoder(codec) {
+            if !playable(codec) {
                 return Err(oxideav_core::Error::CodecNotFound(format!(
                     "{codec} for {kind:?} stream #{index}"
                 )));
@@ -154,7 +156,7 @@ pub(super) fn plan_playback(
                         .language
                         .as_deref()
                         .is_some_and(|lang| lang.eq_ignore_ascii_case(tag))
-                        && codecs.has_decoder(&s.params.codec_id)
+                        && playable(&s.params.codec_id)
                 })
                 .ok_or_else(|| {
                     oxideav_core::Error::invalid(format!(
@@ -167,10 +169,7 @@ pub(super) fn plan_playback(
         if pool.is_empty() {
             continue;
         }
-        match pool
-            .iter()
-            .position(|s| codecs.has_decoder(&s.params.codec_id))
-        {
+        match pool.iter().position(|s| playable(&s.params.codec_id)) {
             Some(ordinal) => {
                 *slot = Some(ordinal as u32);
                 if ordinal > 0 {

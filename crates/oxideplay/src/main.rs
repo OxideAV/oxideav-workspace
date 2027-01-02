@@ -50,8 +50,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use oxideav::Registries;
-use oxideav::pipeline::{Executor, Job};
-use oxideav_source::SourceRegistry;
+use oxideav::pipeline::{Executor, Job, PreparedInput};
 use serde_json::json;
 
 use crate::driver::OutputDriver;
@@ -129,7 +128,7 @@ struct Cli {
     #[arg(long)]
     no_video: bool,
 
-    /// Prefetch buffer size in MiB (default 64).
+    /// Prefetch buffer for plain seekable inputs in MiB. Use 0 to read directly.
     #[arg(long, default_value_t = (DEFAULT_BUFFER_BYTES / (1 << 20)) as u32)]
     buffer_mib: u32,
 
@@ -601,7 +600,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
             .ok_or_else(|| oxideav_core::Error::invalid("dry-run requires an input path"))?;
         return dry_run(
             &registries,
-            &registries.sources,
+            cli.buffer_mib.min(1),
             input,
             &cli.tracks,
             !is_null_sink(&cli.ao),
@@ -630,6 +629,8 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     let mut want_audio = !is_null_sink(&cli.ao);
 
     let mut selected_duration = None;
+    let mut prepared = None;
+    let mut track_info = TrackInfo::default();
     let job_json = if let Some(j) = cli.inline.clone() {
         j
     } else if let Some(p) = cli.job.as_deref() {
@@ -644,22 +645,34 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         // chapter or subtitle track must never stop playback, and a
         // video track without a decoder must not take the audio
         // down with it.
-        let probed = probe_streams(&registries, input);
-        let plan = plan_playback(
-            probed.as_deref(),
+        let source = prepare_playback_input(&registries, input, cli.buffer_mib)?;
+        let plan = plan_input(
+            &source,
             &registries.codecs,
             want_audio,
             want_video,
             &cli.tracks,
         )?;
-        if let Some(streams) = probed.as_deref() {
-            selected_duration = plan.duration(streams);
-        }
+        selected_duration = plan.duration(source.streams());
+        let title = filename_stem_from_uri(input);
+        track_info = match source.demuxer() {
+            Some(d) => track_info_from_demuxer(
+                d.metadata(),
+                d.attached_pictures(),
+                title,
+                selected_duration,
+            ),
+            None => TrackInfo {
+                title,
+                ..TrackInfo::default()
+            },
+        };
+        prepared = Some(source);
         for note in &plan.notes {
             eprintln!("oxideplay: {note}");
         }
-        want_audio = plan.audio.is_some() || (probed.is_none() && want_audio);
-        want_video = plan.video.is_some() || (probed.is_none() && want_video);
+        want_audio = plan.audio.is_some();
+        want_video = plan.video.is_some();
         synthesise_playback_job(input, &plan)?
     };
 
@@ -690,7 +703,11 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     // Spawn the executor on a background thread. From now on, the
     // engine drives — driver lifetime stays on the main thread (winit
     // mandates that on macOS).
-    let handle = Executor::new(&job, &registries)
+    let mut executor = Executor::new(&job, &registries);
+    if let Some(input) = prepared {
+        executor = executor.with_prepared_input(input);
+    }
+    let handle = executor
         .with_codec_preferences(prefs)
         .with_sink_override(target, sink)
         .with_threads(playback_threads(cli.threads, job.threads))
@@ -742,21 +759,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         None
     };
 
-    // Pre-extract metadata + cover art on the main thread so the
-    // OS Now Playing widget can be populated. The executor opens
-    // its OWN demuxer copy on the worker thread; this side-open
-    // is throw-away. Skipped on `--inline` / `--job` paths because
-    // the input there is synthesised and may not even be a single
-    // file. Failures are non-fatal — we fall back to filename-only.
-    let track_info = if cli.inline.is_none() && cli.job.is_none() {
-        cli.input
-            .as_deref()
-            .map(|input| extract_track_info(&registries, input, duration))
-            .unwrap_or_default()
-    } else {
-        TrackInfo::default()
-    };
-
+    track_info.duration = duration;
     let media_controls = media_controls::build();
 
     let mut engine = PlayerEngine::new(
@@ -791,92 +794,6 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         engine.set_muted(true);
     }
     engine.run()
-}
-
-/// Pre-open the input on the main thread to read its metadata and
-/// the first attached picture. This is wasteful in the sense that
-/// the executor will re-open it for actual playback, but the cost
-/// is bounded (probe + parse the container header, then close)
-/// and lets us populate `Now Playing` before the first sample
-/// reaches the device.
-///
-/// Returns a default `TrackInfo` (filename-only title) on any
-/// error — the player should never fail because the OS widget
-/// couldn't be filled in.
-fn extract_track_info(
-    registries: &Registries,
-    input: &str,
-    total_duration: Option<Duration>,
-) -> TrackInfo {
-    use oxideav_core::{ReadSeek, SourceOutput};
-    use oxideav_source::BufferedSource;
-
-    let fallback_title = filename_stem_from_uri(input);
-
-    // The track-info probe needs a bytes-shape input to drive the
-    // demuxer. Packet-shape (e.g. `rtmp://`) and frame-shape (e.g.
-    // `generate://`) sources skip the demux layer entirely and have
-    // to go through the executor's typed pipeline; for the OS media
-    // widget we fall back to the filename here rather than try to
-    // fake a `ReadSeek` over them.
-    let raw = match registries.sources.open(input) {
-        Ok(SourceOutput::Bytes(b)) => b,
-        Ok(_) | Err(_) => {
-            return TrackInfo {
-                title: fallback_title,
-                duration: total_duration,
-                ..Default::default()
-            };
-        }
-    };
-    // BytesSource: Read + Seek + Send; ReadSeek: Read + Seek. Re-box
-    // to drop the Send bound the demuxer trait doesn't ask for.
-    let raw: Box<dyn ReadSeek> = Box::new(raw);
-    let buffered = match BufferedSource::new(raw, 1 << 20) {
-        Ok(b) => b,
-        Err(_) => {
-            return TrackInfo {
-                title: fallback_title,
-                duration: total_duration,
-                ..Default::default()
-            };
-        }
-    };
-    let mut handle: Box<dyn ReadSeek> = Box::new(buffered);
-    let ext = ext_from_uri(input);
-    let format = match registries
-        .containers
-        .probe_input(&mut *handle, ext.as_deref())
-    {
-        Ok(f) => f,
-        Err(_) => {
-            return TrackInfo {
-                title: fallback_title,
-                duration: total_duration,
-                ..Default::default()
-            };
-        }
-    };
-    let demuxer = match hls_input::opening(input, || {
-        registries
-            .containers
-            .open_demuxer(&format, handle, &registries.codecs)
-    }) {
-        Ok(d) => d,
-        Err(_) => {
-            return TrackInfo {
-                title: fallback_title,
-                duration: total_duration,
-                ..Default::default()
-            };
-        }
-    };
-    track_info_from_demuxer(
-        demuxer.metadata(),
-        demuxer.attached_pictures(),
-        fallback_title,
-        total_duration,
-    )
 }
 
 /// Pull a human-readable title out of a URI (last path segment,
@@ -1031,32 +948,55 @@ fn playback_threads(cli_threads: usize, job_threads: Option<usize>) -> usize {
         .max(1)
 }
 
-/// Open the input through the demuxer registry and return its stream
-/// list, or `None` when the source is not a plain byte stream (rtmp,
-/// generate://, …) or the container is not recognised — the executor
-/// reports those on its own path with a better message.
-fn probe_streams(registries: &Registries, input: &str) -> Option<Vec<oxideav_core::StreamInfo>> {
-    use oxideav_core::{ReadSeek, SourceOutput};
-    use oxideav_source::BufferedSource;
-    let raw = match registries.sources.open(input).ok()? {
-        SourceOutput::Bytes(b) => b,
-        _ => return None,
+/// Retain the exact input used to choose tracks and extract metadata.
+/// Reopening a live playlist could select an entirely different segment.
+fn prepare_playback_input(
+    registries: &Registries,
+    uri: &str,
+    buffer_mib: u32,
+) -> oxideav_core::Result<PreparedInput> {
+    use oxideav_core::SourceOutput;
+    use std::io::SeekFrom;
+    let capacity = (buffer_mib as usize)
+        .checked_mul(1 << 20)
+        .filter(|n| *n <= isize::MAX as usize)
+        .ok_or_else(|| oxideav_core::Error::invalid("--buffer-mib exceeds addressable memory"))?;
+    let source = match registries.sources.open(uri)? {
+        SourceOutput::Bytes(mut bytes) if capacity > 0 => {
+            // The buffered reader needs a known length. Leave streams that
+            // cannot seek to the end on their direct path.
+            if let Ok(pos) = bytes.stream_position()
+                && let Ok(end) = bytes.seek(SeekFrom::End(0))
+            {
+                bytes.seek(SeekFrom::Start(pos))?;
+                let cap = capacity.min(usize::try_from(end).unwrap_or(usize::MAX));
+                let buffered = oxideav_source::BufferedSource::new(Box::new(bytes), cap)?;
+                SourceOutput::Bytes(Box::new(buffered))
+            } else {
+                SourceOutput::Bytes(bytes)
+            }
+        }
+        source => source,
     };
-    let raw: Box<dyn ReadSeek> = Box::new(raw);
-    let buffered = BufferedSource::new(raw, 1 << 20).ok()?;
-    let mut handle: Box<dyn ReadSeek> = Box::new(buffered);
-    let ext = ext_from_uri(input);
-    let format = registries
-        .containers
-        .probe_input(&mut *handle, ext.as_deref())
-        .ok()?;
-    let demuxer = hls_input::opening(input, || {
-        registries
-            .containers
-            .open_demuxer(&format, handle, &registries.codecs)
-    })
-    .ok()?;
-    Some(demuxer.streams().to_vec())
+    hls_input::opening(uri, || PreparedInput::from_source(registries, uri, source))
+}
+
+fn plan_input(
+    source: &PreparedInput,
+    codecs: &oxideav_core::CodecRegistry,
+    want_audio: bool,
+    want_video: bool,
+    tracks: &TrackSelection,
+) -> oxideav_core::Result<PlaybackPlan> {
+    let streams = source.streams();
+    let blind = source.demuxer().is_none() && streams.is_empty();
+    plan_playback(
+        (!blind).then_some(streams),
+        (!source.is_frame_source()).then_some(codecs),
+        want_audio,
+        want_video,
+        tracks,
+    )
 }
 
 /// Synthesise a playback graph: `@in` consumes the user's input,
@@ -1124,59 +1064,21 @@ fn read_job_source(path: &str) -> oxideav_core::Result<String> {
 /// executor / driver.
 fn dry_run(
     registries: &Registries,
-    sources: &SourceRegistry,
+    buffer_mib: u32,
     input: &str,
     tracks: &TrackSelection,
     want_audio: bool,
     want_video: bool,
 ) -> oxideav_core::Result<()> {
-    use oxideav_core::{ReadSeek, SourceOutput};
-    use oxideav_source::BufferedSource;
-    // dry-run runs on a bytes-shape demuxer pipeline. Packet-shape
-    // (e.g. `rtmp://`) and frame-shape (e.g. `generate://`) sources
-    // skip the demux layer entirely and need the executor's typed
-    // pipeline (a JSON job) — surface a clear error rather than try
-    // to fake a `ReadSeek` over them.
-    let raw = match sources.open(input)? {
-        SourceOutput::Bytes(b) => b,
-        SourceOutput::Packets(_) => {
-            return Err(oxideav_core::Error::unsupported(format!(
-                "{input}: packet-shape source (e.g. rtmp://) — wire it through a JSON job"
-            )));
-        }
-        SourceOutput::Frames(_) => {
-            return Err(oxideav_core::Error::unsupported(format!(
-                "{input}: frame-shape source (e.g. generate:// video) — wire it through a JSON job"
-            )));
-        }
-        SourceOutput::MultiTitle(_) => {
-            return Err(oxideav_core::Error::unsupported(format!(
-                "{input}: multi-title source (e.g. bluray:// without ?title=) — pin a title via the URI and re-open"
-            )));
-        }
-        _ => {
-            return Err(oxideav_core::Error::unsupported(format!(
-                "{input}: source shape not yet supported by the bytes-driven path — wire it through a JSON job"
-            )));
-        }
+    let source = prepare_playback_input(registries, input, buffer_mib)?;
+    let format = match source.demuxer() {
+        Some(d) => d.format_name(),
+        None if source.is_frame_source() => "frames",
+        None => "packets",
     };
-    // BytesSource: Read + Seek + Send; ReadSeek: Read + Seek. Re-box
-    // to drop the Send bound the demuxer trait doesn't ask for.
-    let raw: Box<dyn ReadSeek> = Box::new(raw);
-    let buffered = BufferedSource::new(raw, 1 << 20)?;
-    let mut handle: Box<dyn ReadSeek> = Box::new(buffered);
-    let ext = ext_from_uri(input);
-    let format = registries
-        .containers
-        .probe_input(&mut *handle, ext.as_deref())?;
-    let demuxer = hls_input::opening(input, || {
-        registries
-            .containers
-            .open_demuxer(&format, handle, &registries.codecs)
-    })?;
     println!("Input: {input}");
-    println!("Format: {}", demuxer.format_name());
-    let streams = demuxer.streams();
+    println!("Format: {format}");
+    let streams = source.streams();
     for s in streams {
         let language = s
             .params
@@ -1206,13 +1108,7 @@ fn dry_run(
         println!("(no streams)");
     }
     if tracks.specified() {
-        let plan = plan_playback(
-            Some(streams),
-            &registries.codecs,
-            want_audio,
-            want_video,
-            tracks,
-        )?;
+        let plan = plan_input(&source, &registries.codecs, want_audio, want_video, tracks)?;
         for stream in plan.selected(streams) {
             println!(
                 "Selected: {:?} stream #{}",
@@ -1221,13 +1117,6 @@ fn dry_run(
         }
     }
     Ok(())
-}
-
-fn ext_from_uri(uri: &str) -> Option<String> {
-    let last_segment = uri.rsplit('/').next().unwrap_or(uri);
-    let last_segment = last_segment.split('?').next().unwrap_or(last_segment);
-    let dot = last_segment.rfind('.')?;
-    Some(last_segment[dot + 1..].to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -1260,7 +1149,10 @@ mod cli_tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../oxideav-cli/tests/fixtures/h264_testsrc_128x96_25f.mp4"
         );
-        let mut streams = probe_streams(&reg, clip).expect("probe");
+        let mut streams = prepare_playback_input(&reg, clip, 1)
+            .expect("probe")
+            .streams()
+            .to_vec();
         assert_eq!(derive_duration(&streams), Some(Duration::from_secs(1)));
         // The longest stream counts, one without a length does not.
         streams.push(streams[0].clone());
@@ -1477,13 +1369,16 @@ mod cli_tests {
             "a.mkv",
         ])
         .unwrap();
-        let plan = plan_playback(Some(&streams), &registry, true, true, &args.tracks).unwrap();
+        let plan =
+            plan_playback(Some(&streams), Some(&registry), true, true, &args.tracks).unwrap();
         assert_eq!((plan.audio, plan.video), (Some(1), Some(1)));
         assert_eq!(plan.duration(&streams), Some(Duration::from_secs(2)));
-        assert!(plan_playback(None, &registry, true, true, &args.tracks).is_err());
+        assert!(plan_playback(None, Some(&registry), true, true, &args.tracks).is_err());
         for bad in ["3", "9", "999"] {
             let cli = Cli::try_parse_from(["oxideplay", "--audio-stream", bad, "a.mkv"]).unwrap();
-            assert!(plan_playback(Some(&streams), &registry, true, true, &cli.tracks).is_err());
+            assert!(
+                plan_playback(Some(&streams), Some(&registry), true, true, &cli.tracks).is_err()
+            );
         }
     }
 
@@ -1502,7 +1397,7 @@ mod cli_tests {
         }
         let select = |tag| {
             let cli = Cli::try_parse_from(["oxideplay", "--audio-language", tag, "a.mkv"]).unwrap();
-            plan_playback(Some(&streams), &registry, true, true, &cli.tracks)
+            plan_playback(Some(&streams), Some(&registry), true, true, &cli.tracks)
         };
         assert_eq!(select("JA-jp").unwrap().audio, Some(2));
         assert!(select("ja").is_err());
@@ -1550,8 +1445,14 @@ mod cli_tests {
             stream(1, MediaType::Audio, "aac"),
             stream(2, MediaType::Data, "unknown"),
         ];
-        let p =
-            plan_playback(Some(&streams), &reg, true, true, &TrackSelection::default()).unwrap();
+        let p = plan_playback(
+            Some(&streams),
+            Some(&reg),
+            true,
+            true,
+            &TrackSelection::default(),
+        )
+        .unwrap();
         assert_eq!((p.audio, p.video), (Some(0), Some(0)));
         assert!(p.notes.is_empty());
 
@@ -1560,8 +1461,14 @@ mod cli_tests {
             stream(0, MediaType::Video, "rgb24"),
             stream(1, MediaType::Audio, "aac"),
         ];
-        let p =
-            plan_playback(Some(&streams), &reg, true, true, &TrackSelection::default()).unwrap();
+        let p = plan_playback(
+            Some(&streams),
+            Some(&reg),
+            true,
+            true,
+            &TrackSelection::default(),
+        )
+        .unwrap();
         assert_eq!((p.audio, p.video), (Some(0), None));
         assert_eq!(p.notes.len(), 1);
 
@@ -1570,14 +1477,26 @@ mod cli_tests {
             stream(0, MediaType::Video, "rgb24"),
             stream(1, MediaType::Video, "h264"),
         ];
-        let p =
-            plan_playback(Some(&streams), &reg, true, true, &TrackSelection::default()).unwrap();
+        let p = plan_playback(
+            Some(&streams),
+            Some(&reg),
+            true,
+            true,
+            &TrackSelection::default(),
+        )
+        .unwrap();
         assert_eq!((p.audio, p.video), (None, Some(1)));
 
         // Nothing decodable at all → codec-not-found naming the codec.
         let streams = [stream(0, MediaType::Video, "rgb24")];
-        let err = plan_playback(Some(&streams), &reg, true, true, &TrackSelection::default())
-            .unwrap_err();
+        let err = plan_playback(
+            Some(&streams),
+            Some(&reg),
+            true,
+            true,
+            &TrackSelection::default(),
+        )
+        .unwrap_err();
         assert!(
             matches!(err, oxideav_core::Error::CodecNotFound(ref c) if c == "rgb24"),
             "{err}"
@@ -1590,7 +1509,7 @@ mod cli_tests {
         ];
         let p = plan_playback(
             Some(&streams),
-            &reg,
+            Some(&reg),
             true,
             false,
             &TrackSelection::default(),

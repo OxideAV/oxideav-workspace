@@ -98,10 +98,11 @@ The HTTP and RTMP drivers are off by default in the library (`http` /
 `rtmp` cargo features) and on by default in `oxideav-cli`. `oxideplay`
 keeps `http` on; RTMP isn't player-relevant.
 
-`BufferedSource` wraps any `ReadSeek` with a prefetch ring buffer
-(64 MiB default in oxideplay, configurable via `--buffer-mib`). A
-worker thread fills the ring ahead of the read cursor; seeks inside the
-window are free.
+Plain `oxideplay` playback shares one open input between track selection,
+media controls and the playback engine. For seekable byte inputs,
+`--buffer-mib` sets the prefetch window (64 MiB by default, capped at
+the file size). Use `--buffer-mib 0` for direct reads. The dry run uses
+at most 1 MiB of read-ahead. HLS segment prefetch has its own switch.
 
 ```
 $ oxideav probe https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4

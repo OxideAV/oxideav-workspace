@@ -113,3 +113,30 @@ fn second_audio_track_plays_at_its_own_rate() {
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("no Audio stream #0"));
 }
+
+#[test]
+fn frame_sources_support_track_selection_and_dry_run() {
+    let run = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_oxideplay"))
+            .args(["--no-hwaccel", "--video-stream", "0"])
+            .args(options)
+            .arg("generate://xc?color=blue&w=64&h=48")
+            .output()
+            .unwrap()
+    };
+    let info = run(&["--dry-run"]);
+    let text = String::from_utf8_lossy(&info.stdout);
+    assert!(info.status.success(), "{info:?}");
+    assert!(
+        text.contains("Format: frames")
+            && text.contains("64x48")
+            && text.contains("Selected: Video stream #0"),
+        "{text}"
+    );
+    let play = run(&["--vo", "hash", "--ao", "none"]);
+    let log = String::from_utf8_lossy(&play.stderr);
+    assert!(
+        play.status.success() && log.contains("hash:vo:") && log.contains("(1 frame)"),
+        "{log}"
+    );
+}
