@@ -125,6 +125,14 @@ cargo run -p oxideplay -- https://example.com/video.mp4
 cargo run -p oxideplay -- --subtitles movie.vtt --subtitle-delay -150 movie.mp4
 ```
 
+Use `oxideplay --dry-run movie.mkv` to list stream numbers and language
+tags. For instance, `oxideplay --audio-stream 2 --video-stream 0 movie.mkv`
+plays streams 2 and 0. Numbers refer to the whole file. Alternatively,
+`--audio-language jpn` chooses the first decodable audio track tagged
+`jpn`. Tags match exactly apart from letter case. A missing or undecodable
+selection stops playback with an error. Add `--dry-run` to check the
+selection without opening an output device.
+
 Press `Space` to pause, `q` to quit, left or right to seek 10 seconds,
 up or down to seek one minute, and Page Up or Page Down to seek ten
 minutes. Use `*` and `/` to adjust volume.

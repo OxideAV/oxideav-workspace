@@ -89,3 +89,27 @@ fn winit_plays_a_subtitled_clip_on_a_virtual_display() {
         "{log}"
     );
 }
+
+#[test]
+fn second_audio_track_plays_at_its_own_rate() {
+    let selected = play(&["--ao", "hash", "--vo", "none", "--audio-stream", "2"]);
+    let log = String::from_utf8_lossy(&selected.stderr);
+    assert!(selected.status.success(), "{log}");
+    assert!(
+        log.contains("16000 Hz") && log.contains("hash:ao:"),
+        "{log}"
+    );
+    assert!(!log.contains("hash:vo:"), "{log}");
+
+    let probe = play(&["--dry-run", "--audio-stream", "2", "--video-stream", "0"]);
+    let listing = String::from_utf8_lossy(&probe.stdout);
+    assert!(probe.status.success(), "{probe:?}");
+    assert!(
+        listing.contains("Selected: Audio stream #2")
+            && listing.contains("Selected: Video stream #0"),
+        "{listing}"
+    );
+    let missing = play(&["--dry-run", "--audio-stream", "0"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no Audio stream #0"));
+}

@@ -40,6 +40,7 @@ mod surfaces;
 #[cfg(test)]
 mod test_media;
 mod timings;
+mod tracks;
 mod tui;
 mod viewer;
 
@@ -59,6 +60,7 @@ use crate::drivers::engine::{AudioEngine, Composite, VideoEngine};
 use crate::engine::{EngineMsg, PlayerEngine};
 use crate::job_sink::ChannelSink;
 use crate::media_controls::{TrackInfo, track_info_from_demuxer};
+use crate::tracks::{PlaybackPlan, TrackSelection, plan_playback};
 
 /// Default prefetch buffer for playback (bytes). Sized to absorb a few
 /// seconds of typical home-broadband jitter on HD streams.
@@ -78,6 +80,9 @@ const FRAME_CAP: usize = 32;
 struct Cli {
     #[command(flatten)]
     hls: hls_args::HlsArgs,
+
+    #[command(flatten)]
+    tracks: TrackSelection,
 
     /// Input media URI: a local path, file:// URL, or http(s):// URL.
     /// An HLS playlist (`.m3u8`, on disk or over HTTP) plays as the
@@ -519,6 +524,8 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     if let Some(mode) = cli.list_audio_devices.as_deref() {
         return audio_output::list(&cli.ao, mode == "json");
     }
+    cli.tracks
+        .validate_outputs(&cli.ao, &cli.vo, cli.no_video)?;
     let audio_output = AudioOutput::new(
         &cli.ao,
         cli.audio_device.as_deref(),
@@ -545,6 +552,11 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         && cli.inline.is_none()
         && let Some(input) = cli.input.as_deref().filter(|i| viewer::is_model_input(i))
     {
+        if cli.tracks.specified() {
+            return Err(oxideav_core::Error::invalid(
+                "track selection requires a media input",
+            ));
+        }
         #[cfg(oxideplay_egui)]
         if subtitles.is_some() {
             return Err(oxideav_core::Error::invalid(
@@ -587,7 +599,14 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
             .input
             .as_deref()
             .ok_or_else(|| oxideav_core::Error::invalid("dry-run requires an input path"))?;
-        return dry_run(&registries, &registries.sources, input);
+        return dry_run(
+            &registries,
+            &registries.sources,
+            input,
+            &cli.tracks,
+            !is_null_sink(&cli.ao),
+            !cli.no_video && !is_null_sink(vo),
+        );
     }
 
     let prefs = hwaccel::codec_preferences(&mut registries.codecs, mode);
@@ -610,7 +629,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     let mut want_video = !cli.no_video && !is_null_sink(vo);
     let mut want_audio = !is_null_sink(&cli.ao);
 
-    let mut probed = None;
+    let mut selected_duration = None;
     let job_json = if let Some(j) = cli.inline.clone() {
         j
     } else if let Some(p) = cli.job.as_deref() {
@@ -625,13 +644,17 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
         // chapter or subtitle track must never stop playback, and a
         // video track without a decoder must not take the audio
         // down with it.
-        probed = probe_streams(&registries, input);
+        let probed = probe_streams(&registries, input);
         let plan = plan_playback(
             probed.as_deref(),
             &registries.codecs,
             want_audio,
             want_video,
+            &cli.tracks,
         )?;
+        if let Some(streams) = probed.as_deref() {
+            selected_duration = plan.duration(streams);
+        }
         for note in &plan.notes {
             eprintln!("oxideplay: {note}");
         }
@@ -710,7 +733,7 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     // Compute total duration if the source advertised one. Only the
     // container knows: the executor describes its output streams, whose
     // length depends on the job.
-    let duration = derive_duration(probed.as_deref().unwrap_or(&streams));
+    let duration = selected_duration.or_else(|| derive_duration(&streams));
 
     // Optional TUI guard.
     let tui_guard = if tui::stdout_is_tty() {
@@ -948,10 +971,12 @@ fn derive_driver_params(
 /// of the longest one. `None` if no stream declares a duration (live
 /// streams, some malformed files).
 fn derive_duration(streams: &[oxideav_core::StreamInfo]) -> Option<Duration> {
-    streams
-        .iter()
-        .filter_map(|s| Duration::try_from_secs_f64(s.time_base.seconds_of(s.duration?)).ok())
-        .max()
+    streams.iter().filter_map(stream_duration).max()
+}
+
+fn stream_duration(s: &oxideav_core::StreamInfo) -> Option<Duration> {
+    Duration::try_from_secs_f64(s.time_base.seconds_of(s.duration?))
+        .ok()
         .filter(|d| !d.is_zero())
 }
 
@@ -1034,96 +1059,6 @@ fn probe_streams(registries: &Registries, input: &str) -> Option<Vec<oxideav_cor
     Some(demuxer.streams().to_vec())
 }
 
-/// Which tracks the synthesised playback job maps. `audio` / `video`
-/// hold the 0-based ordinal (within that media type) of the stream
-/// to play, `None` when the kind is unwanted, absent or undecodable.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct PlaybackPlan {
-    audio: Option<u32>,
-    video: Option<u32>,
-    /// Why a track was skipped — printed before playback starts.
-    notes: Vec<String>,
-    /// No stream list was available: map every stream (`all`) and
-    /// let the executor sort it out.
-    blind: bool,
-}
-
-/// Pick the audio and video streams to play. Data, subtitle and
-/// unknown tracks are never mapped — the executor would otherwise
-/// look for a decoder for them and fail the whole job (`codec not
-/// found: text` on an MP4 timecode track). Within a kind the first
-/// stream with a registered decoder wins; when none has one the kind
-/// is dropped with a note instead of failing the other track.
-pub(crate) fn plan_playback(
-    streams: Option<&[oxideav_core::StreamInfo]>,
-    codecs: &oxideav_core::CodecRegistry,
-    want_audio: bool,
-    want_video: bool,
-) -> oxideav_core::Result<PlaybackPlan> {
-    use oxideav_core::MediaType;
-    let Some(streams) = streams else {
-        return Ok(PlaybackPlan {
-            audio: want_audio.then_some(0),
-            video: want_video.then_some(0),
-            notes: Vec::new(),
-            blind: true,
-        });
-    };
-    let mut plan = PlaybackPlan::default();
-    let mut missing: Vec<String> = Vec::new();
-    for (kind, wanted, slot) in [
-        (MediaType::Audio, want_audio, &mut plan.audio),
-        (MediaType::Video, want_video, &mut plan.video),
-    ] {
-        if !wanted {
-            continue;
-        }
-        let pool: Vec<&oxideav_core::StreamInfo> = streams
-            .iter()
-            .filter(|s| s.params.media_type == kind)
-            .collect();
-        if pool.is_empty() {
-            continue;
-        }
-        match pool
-            .iter()
-            .position(|s| codecs.has_decoder(&s.params.codec_id))
-        {
-            Some(ordinal) => {
-                *slot = Some(ordinal as u32);
-                if ordinal > 0 {
-                    plan.notes.push(format!(
-                        "no decoder for {kind:?} codec `{}` — playing {kind:?} stream #{} instead",
-                        pool[0].params.codec_id, pool[ordinal].index
-                    ));
-                }
-            }
-            None => {
-                let codec = pool[0].params.codec_id.to_string();
-                plan.notes.push(format!(
-                    "no decoder for {kind:?} codec `{codec}` — skipping {kind:?}"
-                ));
-                missing.push(codec);
-            }
-        }
-    }
-    if plan.audio.is_none() && plan.video.is_none() {
-        let kinds: Vec<String> = streams
-            .iter()
-            .map(|s| format!("{:?}:{}", s.params.media_type, s.params.codec_id))
-            .collect();
-        return Err(if missing.is_empty() {
-            oxideav_core::Error::invalid(format!(
-                "no playable audio or video stream (streams: {})",
-                kinds.join(", ")
-            ))
-        } else {
-            oxideav_core::Error::CodecNotFound(missing.join(", "))
-        });
-    }
-    Ok(plan)
-}
-
 /// Synthesise a playback graph: `@in` consumes the user's input,
 /// `@display` consumes the decoded frames from `@in`. Only the tracks
 /// the [`PlaybackPlan`] selected are mapped, each pinned to its
@@ -1191,6 +1126,9 @@ fn dry_run(
     registries: &Registries,
     sources: &SourceRegistry,
     input: &str,
+    tracks: &TrackSelection,
+    want_audio: bool,
+    want_video: bool,
 ) -> oxideav_core::Result<()> {
     use oxideav_core::{ReadSeek, SourceOutput};
     use oxideav_source::BufferedSource;
@@ -1240,16 +1178,22 @@ fn dry_run(
     println!("Format: {}", demuxer.format_name());
     let streams = demuxer.streams();
     for s in streams {
+        let language = s
+            .params
+            .language
+            .as_deref()
+            .map(|tag| format!(" language={}", tag.escape_default()))
+            .unwrap_or_default();
         match s.params.media_type {
             oxideav_core::MediaType::Audio => println!(
-                "Audio: stream #{} codec={} channels={} rate={}",
+                "Audio: stream #{} codec={} channels={} rate={}{language}",
                 s.index,
                 s.params.codec_id,
                 s.params.channels.unwrap_or(0),
                 s.params.sample_rate.unwrap_or(0),
             ),
             oxideav_core::MediaType::Video => println!(
-                "Video: stream #{} codec={} {}x{}",
+                "Video: stream #{} codec={} {}x{}{language}",
                 s.index,
                 s.params.codec_id,
                 s.params.width.unwrap_or(0),
@@ -1260,6 +1204,21 @@ fn dry_run(
     }
     if streams.is_empty() {
         println!("(no streams)");
+    }
+    if tracks.specified() {
+        let plan = plan_playback(
+            Some(streams),
+            &registries.codecs,
+            want_audio,
+            want_video,
+            tracks,
+        )?;
+        for stream in plan.selected(streams) {
+            println!(
+                "Selected: {:?} stream #{}",
+                stream.params.media_type, stream.index
+            );
+        }
     }
     Ok(())
 }
@@ -1497,6 +1456,91 @@ mod cli_tests {
     }
 
     #[test]
+    fn explicit_tracks_use_container_numbers_and_only_selected_durations() {
+        use oxideav_core::MediaType::{Audio, Video};
+        let registry = registry_with(&["flac", "h264"]);
+        let mut streams = [
+            stream(3, Video, "h264"),
+            stream(9, Audio, "other"),
+            stream(11, Audio, "flac"),
+            stream(16, Video, "h264"),
+        ];
+        for (s, time) in streams.iter_mut().zip([3000, 5000, 2000, 1000]) {
+            s.duration = Some(time);
+        }
+        let args = Cli::try_parse_from([
+            "oxideplay",
+            "--audio-stream",
+            "11",
+            "--video-stream",
+            "16",
+            "a.mkv",
+        ])
+        .unwrap();
+        let plan = plan_playback(Some(&streams), &registry, true, true, &args.tracks).unwrap();
+        assert_eq!((plan.audio, plan.video), (Some(1), Some(1)));
+        assert_eq!(plan.duration(&streams), Some(Duration::from_secs(2)));
+        assert!(plan_playback(None, &registry, true, true, &args.tracks).is_err());
+        for bad in ["3", "9", "999"] {
+            let cli = Cli::try_parse_from(["oxideplay", "--audio-stream", bad, "a.mkv"]).unwrap();
+            assert!(plan_playback(Some(&streams), &registry, true, true, &cli.tracks).is_err());
+        }
+    }
+
+    #[test]
+    fn language_chooses_the_first_decodable_exact_match() {
+        use oxideav_core::MediaType::Audio;
+        let registry = registry_with(&["flac"]);
+        let mut streams = [
+            stream(1, Audio, "flac"),
+            stream(2, Audio, "unknown"),
+            stream(3, Audio, "flac"),
+            stream(4, Audio, "flac"),
+        ];
+        for (s, tag) in streams.iter_mut().zip(["en", "ja-JP", "ja-jp", "ja-JP"]) {
+            s.params.language = Some(tag.into());
+        }
+        let select = |tag| {
+            let cli = Cli::try_parse_from(["oxideplay", "--audio-language", tag, "a.mkv"]).unwrap();
+            plan_playback(Some(&streams), &registry, true, true, &cli.tracks)
+        };
+        assert_eq!(select("JA-jp").unwrap().audio, Some(2));
+        assert!(select("ja").is_err());
+        assert!(select("fr").is_err());
+    }
+
+    #[test]
+    fn conflicting_track_options_are_rejected() {
+        for options in [
+            &["--audio-stream", "1", "--audio-language", "en"][..],
+            &["--audio-stream", "2", "--inline", "{}"],
+            &["--video-stream", "1", "--job", "job.json"],
+            &["--video-stream", "0", "--no-video"],
+            &["--audio-language", ""],
+        ] {
+            assert!(
+                Cli::try_parse_from(
+                    ["oxideplay", "a.mp4"]
+                        .into_iter()
+                        .chain(options.iter().copied())
+                )
+                .is_err()
+            );
+        }
+        let cli = Cli::try_parse_from([
+            "oxideplay",
+            "--audio-stream",
+            "2",
+            "--video-stream",
+            "0",
+            "a.mp4",
+        ])
+        .unwrap();
+        assert!(cli.tracks.validate_outputs("none", "hash", false).is_err());
+        assert!(cli.tracks.validate_outputs("hash", "null", false).is_err());
+    }
+
+    #[test]
     fn plan_skips_data_tracks_and_undecodable_kinds() {
         use oxideav_core::MediaType;
         let reg = registry_with(&["h264", "aac"]);
@@ -1506,7 +1550,8 @@ mod cli_tests {
             stream(1, MediaType::Audio, "aac"),
             stream(2, MediaType::Data, "unknown"),
         ];
-        let p = plan_playback(Some(&streams), &reg, true, true).unwrap();
+        let p =
+            plan_playback(Some(&streams), &reg, true, true, &TrackSelection::default()).unwrap();
         assert_eq!((p.audio, p.video), (Some(0), Some(0)));
         assert!(p.notes.is_empty());
 
@@ -1515,7 +1560,8 @@ mod cli_tests {
             stream(0, MediaType::Video, "rgb24"),
             stream(1, MediaType::Audio, "aac"),
         ];
-        let p = plan_playback(Some(&streams), &reg, true, true).unwrap();
+        let p =
+            plan_playback(Some(&streams), &reg, true, true, &TrackSelection::default()).unwrap();
         assert_eq!((p.audio, p.video), (Some(0), None));
         assert_eq!(p.notes.len(), 1);
 
@@ -1524,12 +1570,14 @@ mod cli_tests {
             stream(0, MediaType::Video, "rgb24"),
             stream(1, MediaType::Video, "h264"),
         ];
-        let p = plan_playback(Some(&streams), &reg, true, true).unwrap();
+        let p =
+            plan_playback(Some(&streams), &reg, true, true, &TrackSelection::default()).unwrap();
         assert_eq!((p.audio, p.video), (None, Some(1)));
 
         // Nothing decodable at all → codec-not-found naming the codec.
         let streams = [stream(0, MediaType::Video, "rgb24")];
-        let err = plan_playback(Some(&streams), &reg, true, true).unwrap_err();
+        let err = plan_playback(Some(&streams), &reg, true, true, &TrackSelection::default())
+            .unwrap_err();
         assert!(
             matches!(err, oxideav_core::Error::CodecNotFound(ref c) if c == "rgb24"),
             "{err}"
@@ -1540,7 +1588,14 @@ mod cli_tests {
             stream(0, MediaType::Video, "h264"),
             stream(1, MediaType::Audio, "aac"),
         ];
-        let p = plan_playback(Some(&streams), &reg, true, false).unwrap();
+        let p = plan_playback(
+            Some(&streams),
+            &reg,
+            true,
+            false,
+            &TrackSelection::default(),
+        )
+        .unwrap();
         assert_eq!((p.audio, p.video), (Some(0), None));
     }
 }
