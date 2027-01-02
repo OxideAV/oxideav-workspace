@@ -2701,7 +2701,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-bitstream"
-version = "0.0.8"
+version = "0.0.9"
 
 [[package]]
 name = "oxideav-bluray"
@@ -3526,7 +3526,7 @@ dependencies = [
 
 [[package]]
 name = "oxideav-pdf"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "aes 0.8.4",
  "aes-kw",
