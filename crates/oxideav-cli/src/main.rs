@@ -317,10 +317,11 @@ fn main() -> ExitCode {
     // HLS inputs: the playlist's own URI, a fetcher for its segments
     // and the decodable codecs, for every command that opens an input.
     let subtitles = (!cli.hls_subtitle_language.is_empty()).then_some(cli.hls_subtitle_language);
-    hls_input::install(
-        &mut registries,
-        cli.hls.options().with_subtitle_languages(subtitles),
-    );
+    let mut options = cli.hls.options().with_subtitle_languages(subtitles);
+    if matches!(&cli.command, Command::Probe(args) if !args.scans_packets()) {
+        options = options.with_read_ahead_segments(0);
+    }
+    hls_input::install(&mut registries, options);
     // Backward-compat: keep a `sources` reference for sub-commands that
     // still take it explicitly. The unified `RuntimeContext` already
     // carries the same registry, so `&registries.sources` and `&sources`

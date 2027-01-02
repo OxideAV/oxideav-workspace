@@ -213,6 +213,15 @@ $ oxideav bench h264 --duration 3
 $ oxideav bench --all --width 1280 --height 720 --side encode
 ```
 
+### HLS playback and conversion
+
+`oxideav` and `oxideplay` normally fetch one segment ahead per track.
+Use `--hls-read-ahead 0` for on-demand reads or choose up to 32 segments.
+Plain `probe` and `oxideplay --dry-run` skip prefetch. A packet count
+or decode scan uses the selected read-ahead depth. For a live playlist,
+`--hls-live-timeout 15` gives up after 15 seconds without an update.
+The default is 60 seconds.
+
 ### Inspect a file or playlist
 
 `probe --json` prints one document with the format, ordered metadata,

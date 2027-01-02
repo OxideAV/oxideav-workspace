@@ -579,7 +579,10 @@ fn run(cli: Cli) -> oxideav_core::Result<()> {
     }
 
     if cli.dry_run {
-        hls_input::install(&mut registries, cli.hls.options());
+        hls_input::install(
+            &mut registries,
+            cli.hls.options().with_read_ahead_segments(0),
+        );
         let input = cli
             .input
             .as_deref()

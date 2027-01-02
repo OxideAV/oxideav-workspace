@@ -30,6 +30,10 @@ pub(super) struct Args {
 }
 
 impl Args {
+    pub(super) fn scans_packets(&self) -> bool {
+        self.decode || self.count_packets
+    }
+
     // Keep header reporting independent of override values. Clone only
     // the parameters of streams that have an explicit option.
     fn overrides(
@@ -98,7 +102,7 @@ impl Args {
             header.print();
             None
         };
-        if self.decode || self.count_packets {
+        if self.scans_packets() {
             let scan = Scan::read(
                 &mut *demuxer,
                 reg,

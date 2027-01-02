@@ -44,11 +44,14 @@ pub fn install(ctx: &mut RuntimeContext, options: HlsOptions) {
         ctx.sources.register_bytes("https", open_http);
     }
     oxideav_hls::set_default_fetch(Some(Arc::new(|| Box::new(SegmentFetch) as Box<dyn Fetch>)));
+    // With no speculative fetches there is nothing to overlap with
+    // decoding. Fetch inline and avoid creating a worker per probe.
+    let threaded = options.read_ahead_segments != 0;
     oxideav_hls::set_default_options(Some(
         options
             .with_decoders_of(&ctx.codecs)
             // The next segment arrives while this one is decoded.
-            .with_threaded(true),
+            .with_threaded(threaded),
     ));
 }
 

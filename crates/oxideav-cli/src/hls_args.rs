@@ -23,6 +23,15 @@ pub struct HlsArgs {
     /// Apply EXT-X-START to completed playlists, too.
     #[arg(long, global = true, help_heading = "HLS inputs")]
     hls_honor_start: bool,
+
+    /// Number of HLS segments to fetch ahead per track (0 disables
+    /// prefetch). Header-only probes always fetch on demand.
+    #[arg(long, global = true, help_heading = "HLS inputs", value_name = "SEGMENTS", default_value_t = 1, value_parser = clap::value_parser!(u8).range(0..=32))]
+    hls_read_ahead: u8,
+
+    /// Stop waiting after this many seconds without a live playlist update.
+    #[arg(long, global = true, help_heading = "HLS inputs", value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
+    hls_live_timeout: u32,
 }
 
 impl HlsArgs {
@@ -35,6 +44,8 @@ impl HlsArgs {
             .with_selector(selector)
             .with_languages(self.hls_audio_language.clone())
             .with_honor_start(self.hls_honor_start)
+            .with_read_ahead_segments(usize::from(self.hls_read_ahead))
+            .with_live_stall_timeout(std::time::Duration::from_secs(self.hls_live_timeout.into()))
     }
 }
 
@@ -67,6 +78,33 @@ mod tests {
     struct Args {
         #[command(flatten)]
         hls: HlsArgs,
+    }
+
+    #[test]
+    fn scheduling_controls_apply_to_streams() {
+        let defaults = Args::try_parse_from(["tool"]).unwrap().hls.options();
+        assert_eq!(
+            defaults.read_ahead_segments,
+            HlsOptions::new().read_ahead_segments
+        );
+        assert_eq!(
+            defaults.live_stall_timeout,
+            HlsOptions::new().live_stall_timeout
+        );
+        for n in [0, 4, 32] {
+            let args = Args::try_parse_from([
+                "tool",
+                "--hls-read-ahead",
+                &n.to_string(),
+                "--hls-live-timeout",
+                "7",
+            ])
+            .unwrap();
+            assert_eq!(args.hls.options().read_ahead_segments, n);
+            assert_eq!(args.hls.options().live_stall_timeout.as_secs(), 7);
+        }
+        assert!(Args::try_parse_from(["tool", "--hls-live-timeout", "0"]).is_err());
+        assert!(Args::try_parse_from(["tool", "--hls-read-ahead", "33"]).is_err());
     }
 
     #[test]

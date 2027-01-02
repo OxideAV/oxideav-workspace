@@ -193,11 +193,31 @@ fn completed_playlist_start_offset_is_opt_in() {
         .replacen("#EXTINF:", "#EXT-X-START:TIME-OFFSET=-1.5\n#EXTINF:", 1);
     server.set_versions("/plain/ts/start.m3u8", vec![playlist.into_bytes()]);
     let uri = server.url("/plain/ts/start.m3u8");
-    for (args, first) in [
-        (vec!["probe", &uri[..]], "/plain/ts/s0.ts"),
+    for (args, expected) in [
+        (vec!["probe", &uri[..]], &["/plain/ts/s0.ts"][..]),
         (
-            vec!["--hls-honor-start", "probe", &uri[..]],
-            "/plain/ts/s2.ts",
+            vec!["--hls-honor-start", "probe", &uri, "--hls-read-ahead", "4"],
+            &["/plain/ts/s2.ts"][..],
+        ),
+        (
+            vec![
+                "probe",
+                &uri,
+                "--hls-honor-start",
+                "--count-packets",
+                "--hls-read-ahead",
+                "0",
+            ],
+            &["/plain/ts/s2.ts", "/plain/ts/s3.ts"][..],
+        ),
+        (
+            vec!["probe", &uri, "--count-packets", "--hls-read-ahead", "3"],
+            &[
+                "/plain/ts/s0.ts",
+                "/plain/ts/s1.ts",
+                "/plain/ts/s2.ts",
+                "/plain/ts/s3.ts",
+            ][..],
         ),
     ] {
         server.clear_seen();
@@ -209,8 +229,7 @@ fn completed_playlist_start_offset_is_opt_in() {
             .map(|s| s.path)
             .filter(|path| path.ends_with(".ts"))
             .collect();
-        assert!(requests.iter().any(|s| s == first), "{requests:?}");
-        assert!(requests.iter().all(|s| s.as_str() >= first), "{requests:?}");
+        assert_eq!(requests, expected, "{args:?}");
     }
 }
 
